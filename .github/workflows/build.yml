@@ -16,10 +16,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -36,7 +36,7 @@ jobs:
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name SDCardOrganizer --icon "assets\sd_icon.ico" main.py
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SDCardOrganizer-Windows
           path: dist/SDCardOrganizer.exe
@@ -45,10 +45,10 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -65,7 +65,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent SDCardOrganizer.app SDCardOrganizer-macOS.zip
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SDCardOrganizer-macOS
           path: dist/SDCardOrganizer-macOS.zip
@@ -79,14 +79,14 @@ jobs:
     steps:
       - name: Download Windows artifact
         if: needs.build-windows.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: SDCardOrganizer-Windows
           path: artifacts/windows
 
       - name: Download macOS artifact
         if: needs.build-macos.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: SDCardOrganizer-macOS
           path: artifacts/macos
