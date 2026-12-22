@@ -72,6 +72,7 @@ jobs:
 
   publish:
     needs: [build-windows, build-macos]
+    if: always() && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -83,32 +84,44 @@ jobs:
           fetch-depth: 0
 
       - name: Download Windows artifact
+        if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: SDCardOrganizer-Windows
           path: artifacts/windows
 
       - name: Download macOS artifact
+        if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: SDCardOrganizer-macOS
           path: artifacts/macos
 
-      - name: Copy executables to releases folder on main
+      - name: Copy available executables to releases folder on main
         run: |
           mkdir -p releases
-          cp -f artifacts/windows/SDCardOrganizer.exe releases/SDCardOrganizer.exe
-          cp -f artifacts/macos/SDCardOrganizer-macOS.zip releases/SDCardOrganizer-macOS.zip
+          if [[ -f artifacts/windows/SDCardOrganizer.exe ]]; then
+            cp -f artifacts/windows/SDCardOrganizer.exe releases/SDCardOrganizer.exe
+          fi
+          if [[ -f artifacts/macos/SDCardOrganizer-macOS.zip ]]; then
+            cp -f artifacts/macos/SDCardOrganizer-macOS.zip releases/SDCardOrganizer-macOS.zip
+          fi
 
       - name: Commit and push executables to main
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f releases/SDCardOrganizer.exe releases/SDCardOrganizer-macOS.zip
+          if [[ -f artifacts/windows/SDCardOrganizer.exe ]]; then
+            git add -f releases/SDCardOrganizer.exe
+          fi
+          if [[ -f artifacts/macos/SDCardOrganizer-macOS.zip ]]; then
+            git add -f releases/SDCardOrganizer-macOS.zip
+          fi
           if git diff --cached --quiet; then
             echo "No executable changes to commit."
           else
             git commit -m "Update built executables on main [skip ci]"
+            git pull --rebase origin main
             git push origin main
           fi
 
@@ -126,15 +139,21 @@ jobs:
             echo "No release tag specified; skipping GitHub Release."
             exit 0
           fi
+          ASSETS=()
+          if [[ -f artifacts/windows/SDCardOrganizer.exe ]]; then
+            ASSETS+=("artifacts/windows/SDCardOrganizer.exe")
+          fi
+          if [[ -f artifacts/macos/SDCardOrganizer-macOS.zip ]]; then
+            ASSETS+=("artifacts/macos/SDCardOrganizer-macOS.zip")
+          fi
+          if [[ ${#ASSETS[@]} -eq 0 ]]; then
+            echo "No assets built; skipping GitHub Release."
+            exit 0
+          fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" \
-              releases/SDCardOrganizer.exe \
-              releases/SDCardOrganizer-macOS.zip \
-              --clobber
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG_NAME" \
-              releases/SDCardOrganizer.exe \
-              releases/SDCardOrganizer-macOS.zip \
+            gh release create "$TAG_NAME" "${ASSETS[@]}" \
               --title "SD Card Auto-Transfer $TAG_NAME" \
               --generate-notes
           fi
