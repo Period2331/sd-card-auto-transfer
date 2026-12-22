@@ -1,0 +1,95 @@
+name: Build Executables
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Install PyInstaller
+        run: python -m pip install pyinstaller
+
+      - name: Generate icon
+        run: python -c "from pathlib import Path; from icon_gen import ensure_icon_file; ensure_icon_file(Path('assets/sd_icon.ico'))"
+
+      - name: Build Windows EXE
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name SDCardOrganizer --icon "assets\sd_icon.ico" main.py
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SDCardOrganizer-Windows
+          path: dist/SDCardOrganizer.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Install PyInstaller
+        run: python3 -m pip install pyinstaller
+
+      - name: Build macOS APP
+        run: |
+          python3 -m PyInstaller --noconfirm --clean --onedir --windowed --name SDCardOrganizer main.py
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent SDCardOrganizer.app SDCardOrganizer-macOS.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SDCardOrganizer-macOS
+          path: dist/SDCardOrganizer-macOS.zip
+
+  release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: SDCardOrganizer-Windows
+          path: artifacts/windows
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: SDCardOrganizer-macOS
+          path: artifacts/macos
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            artifacts/windows/SDCardOrganizer.exe \
+            artifacts/macos/SDCardOrganizer-macOS.zip \
+            --title "SD Card Auto-Transfer $GITHUB_REF_NAME" \
+            --generate-notes

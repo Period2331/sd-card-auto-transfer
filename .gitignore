@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+assets/
+config.json
+sd_organizer.log*
+.DS_Store
+Thumbs.db
