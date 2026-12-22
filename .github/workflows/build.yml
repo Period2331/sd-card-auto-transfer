@@ -2,6 +2,11 @@ name: Build Executables
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional Release tag (e.g. v1.0.0) to publish/update"
+        required: false
+        type: string
   push:
     tags:
       - "v*"
@@ -65,13 +70,18 @@ jobs:
           name: SDCardOrganizer-macOS
           path: dist/SDCardOrganizer-macOS.zip
 
-  release:
+  publish:
     needs: [build-windows, build-macos]
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
       - name: Download Windows artifact
         uses: actions/download-artifact@v4
         with:
@@ -84,12 +94,47 @@ jobs:
           name: SDCardOrganizer-macOS
           path: artifacts/macos
 
-      - name: Publish GitHub Release
+      - name: Copy executables to releases folder on main
+        run: |
+          mkdir -p releases
+          cp -f artifacts/windows/SDCardOrganizer.exe releases/SDCardOrganizer.exe
+          cp -f artifacts/macos/SDCardOrganizer-macOS.zip releases/SDCardOrganizer-macOS.zip
+
+      - name: Commit and push executables to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f releases/SDCardOrganizer.exe releases/SDCardOrganizer-macOS.zip
+          if git diff --cached --quiet; then
+            echo "No executable changes to commit."
+          else
+            git commit -m "Update built executables on main [skip ci]"
+            git push origin main
+          fi
+
+      - name: Publish or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            artifacts/windows/SDCardOrganizer.exe \
-            artifacts/macos/SDCardOrganizer-macOS.zip \
-            --title "SD Card Auto-Transfer $GITHUB_REF_NAME" \
-            --generate-notes
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG_NAME="$GITHUB_REF_NAME"
+          else
+            TAG_NAME="$INPUT_TAG"
+          fi
+          if [[ -z "$TAG_NAME" ]]; then
+            echo "No release tag specified; skipping GitHub Release."
+            exit 0
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              releases/SDCardOrganizer.exe \
+              releases/SDCardOrganizer-macOS.zip \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              releases/SDCardOrganizer.exe \
+              releases/SDCardOrganizer-macOS.zip \
+              --title "SD Card Auto-Transfer $TAG_NAME" \
+              --generate-notes
+          fi

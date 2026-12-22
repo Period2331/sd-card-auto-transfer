@@ -1,6 +1,19 @@
-# SD 卡自動分類小工具（Windows 系統匣版）
+# SD 卡自動分類小工具（SD Card Auto-Transfer）
 
 插入 SD 卡後自動偵測並跳出確認視窗，依照片／影片的**拍攝日期**建立單層 `YYYY-MM-DD` 資料夾，並讓您指定要將新建的日期資料夾放到哪裡。
+
+## 立即下載（免安裝 Python）
+
+- **Windows（單一 `.exe`）**
+  - [一鍵下載最新版 `SDCardOrganizer.exe`（GitHub Release）](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer.exe)
+  - 或直接於 `main` 分支取得：[releases/SDCardOrganizer.exe](releases/SDCardOrganizer.exe)
+- **macOS（`.app` 壓縮檔）**
+  - [一鍵下載最新版 `SDCardOrganizer-macOS.zip`（GitHub Release）](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer-macOS.zip)
+  - 或直接於 `main` 分支取得：[releases/SDCardOrganizer-macOS.zip](releases/SDCardOrganizer-macOS.zip)
+
+> **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
+
+---
 
 - **純 Python 標準庫實作**：無需安裝任何第三方套件（支援 Python 3.12）
 - **保留 SD 卡原檔**：一律使用「複製」模式，並採用 `.sdorg_tmp` 暫存檔寫入完成後再更名，避免複製中斷產生損毀檔案
