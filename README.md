@@ -2,19 +2,6 @@
 
 插入 SD 卡後自動偵測並跳出確認視窗，依照片／影片的**拍攝日期**建立單層 `YYYY-MM-DD` 資料夾，並讓您指定要將新建的日期資料夾放到哪裡。
 
-## 立即下載（免安裝 Python）
-
-- **Windows（單一 `.exe`）**
-  - [一鍵下載最新版 `SDCardOrganizer.exe`（GitHub Release）](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer.exe)
-  - 或直接於 `main` 分支取得：[releases/SDCardOrganizer.exe](releases/SDCardOrganizer.exe)
-- **macOS（`.app` 壓縮檔）**
-  - [一鍵下載最新版 `SDCardOrganizer-macOS.zip`（GitHub Release）](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer-macOS.zip)
-  - 或直接於 `main` 分支取得：[releases/SDCardOrganizer-macOS.zip](releases/SDCardOrganizer-macOS.zip)
-
-> **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
-
----
-
 - **純 Python 標準庫實作**：無需安裝任何第三方套件（支援 Python 3.12）
 - **保留 SD 卡原檔**：一律使用「複製」模式，並採用 `.sdorg_tmp` 暫存檔寫入完成後再更名，避免複製中斷產生損毀檔案
 - **精準拍攝日期判斷**：支援讀取 EXIF、RAW 與影片內嵌日期，不會發生跨時區日期偏移
@@ -100,3 +87,10 @@ PyInstaller 必須在對應的作業系統上進行打包，因此無法直接�
   - 寫入於 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `SDCardOrganizer` 機碼，取消勾選後儲存即會自動移除。
 - **移動專案資料夾後無法開機啟動？**
   - 重新打開 `start.bat` 並進入設定重新儲存一次即可更新啟動路徑。
+
+## 立即下載
+
+- [SDCardOrganizer.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer.exe)
+- [SDCardOrganizer-macOS.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer-macOS.zip)
+
+> **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
