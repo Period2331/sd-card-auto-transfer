@@ -42,7 +42,7 @@ jobs:
           path: dist/SDCardOrganizer.exe
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -123,10 +123,10 @@ jobs:
             exit 0
           fi
 
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
+          if gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" -R "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG_NAME" "${ASSETS[@]}" \
+            gh release create "$TAG_NAME" "${ASSETS[@]}" -R "$GITHUB_REPOSITORY" \
               --title "SD Card Auto-Transfer $TAG_NAME" \
               --notes "SD Card 自動過檔工具 $TAG_NAME"
           fi
