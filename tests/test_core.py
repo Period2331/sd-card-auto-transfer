@@ -426,7 +426,8 @@ class TestConfigIconAndWin32(unittest.TestCase):
         import tray
         import ui  # noqa: F401
 
-        self.assertGreater(ctypes.sizeof(tray.NOTIFYICONDATAW), 900)
+        if sys.platform == "win32":
+            self.assertGreater(ctypes.sizeof(tray.NOTIFYICONDATAW), 900)
         # Ensure live enumeration executes cleanly without modal dialogs or exceptions
         drives = enumerate_removable_drives()
         self.assertIsInstance(drives, dict)
