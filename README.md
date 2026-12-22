@@ -90,11 +90,7 @@ PyInstaller 必須在對應的作業系統上進行打包，因此無法直接�
 
 ## 立即下載
 
-目前版本：`v1.0.0`
-
-- **Windows（單一 `.exe`）**
-  - [SDCardOrganizer.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer.exe)
-- **macOS（`.app` 壓縮檔）**
-  - [SDCardOrganizer-macOS.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer-macOS.zip)
+- **Windows**：[SDCardOrganizer-v1.0.0.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer.exe)
+- **macOS**：[SDCardOrganizer-macOS-v1.0.0.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/latest/download/SDCardOrganizer-macOS.zip)
 
 > **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
