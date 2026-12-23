@@ -3,13 +3,16 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import tempfile
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
 from config import (
+    APP_VERSION,
     DEFAULT_EXTENSIONS,
     AppConfig,
     is_autostart_enabled,
@@ -27,6 +30,12 @@ from organizer import (
     format_bytes,
     resolve_target_folder,
     scan_source,
+)
+from updater import (
+    ReleaseInfo,
+    can_self_update,
+    download_update_asset,
+    launch_in_place_update,
 )
 from theme import (
     ThemePalette,
@@ -431,11 +440,13 @@ class ImportDialog(tk.Toplevel):
             total_size_str = format_bytes(self._scan_result.total_bytes)
             summary = (
                 f"共找到 {len(self._scan_result.files)} 個媒體檔案（{total_size_str}），"
-                f"將建立 {len(preview_rows)} 個日期資料夾"
+                f"將建立 {len(preview_rows)} 個目標資料夾"
             )
             if type_folders:
                 names = " / ".join(type_folders[k].name for k in sorted(type_folders.keys()))
-                summary += f"（已偵測到 {names} 資料夾，將依類型自動歸類）"
+                summary += f"（已偵測到 {names} 資料夾，將依類型歸入對應資料夾）"
+            else:
+                summary += "（將於日期資料夾下依類型建立 jpg / raw 子資料夾）"
             self.summary_var.set(summary)
 
             if target_path is not None and self._scan_result.files:
@@ -647,6 +658,7 @@ class SettingsDialog(tk.Toplevel):
         self.target_var = tk.StringVar(value=config.default_target_dir)
         self.require_dcim_var = tk.BooleanVar(value=config.require_dcim)
         self.autostart_var = tk.BooleanVar(value=is_autostart_enabled())
+        self.auto_update_var = tk.BooleanVar(value=config.auto_check_updates)
         policy_label = DUPLICATE_POLICY_LABELS.get(
             config.duplicate_policy, DUPLICATE_POLICY_LABELS["skip_same_size"]
         )
@@ -690,6 +702,12 @@ class SettingsDialog(tk.Toplevel):
             container,
             text="開機時自動啟動",
             variable=self.autostart_var,
+        ).pack(anchor="w", pady=(0, 8))
+
+        ttk.Checkbutton(
+            container,
+            text="啟動時自動檢查更新",
+            variable=self.auto_update_var,
         ).pack(anchor="w", pady=(0, 14))
 
         ttk.Label(container, text="重複檔案處理方式：", style="Bold.TLabel").pack(anchor="w")
@@ -717,6 +735,7 @@ class SettingsDialog(tk.Toplevel):
 
         btn_row = ttk.Frame(container)
         btn_row.pack(fill="x")
+        ttk.Label(btn_row, text=f"目前版本：{APP_VERSION}", style="Muted.TLabel").pack(side="left")
         ttk.Button(btn_row, text="取消", width=10, command=self._close).pack(side="right")
         ttk.Button(btn_row, text="儲存", width=12, command=self._save).pack(side="right", padx=(0, 8))
 
@@ -745,6 +764,7 @@ class SettingsDialog(tk.Toplevel):
 
         self.config_obj.default_target_dir = self.target_var.get().strip()
         self.config_obj.require_dcim = bool(self.require_dcim_var.get())
+        self.config_obj.auto_check_updates = bool(self.auto_update_var.get())
         self.config_obj.duplicate_policy = LABEL_TO_POLICY.get(
             self.policy_var.get(), "skip_same_size"
         )
@@ -766,6 +786,233 @@ class SettingsDialog(tk.Toplevel):
         self._close()
 
     def _close(self) -> None:
+        if self._on_closed:
+            try:
+                self._on_closed()
+            except Exception:
+                pass
+        self.destroy()
+
+
+class UpdateDialog(tk.Toplevel):
+    """Dialog showing an available update with one-click in-place replacement."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        release: ReleaseInfo,
+        icon_path: Path | None = None,
+        palette: ThemePalette | None = None,
+        on_restart_requested: Callable[[], None] | None = None,
+        on_closed: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(master)
+        self.release = release
+        self._palette = palette or configure_ttk_styles(master)
+        self._on_restart_requested = on_restart_requested
+        self._on_closed = on_closed
+
+        self._downloading = False
+        self._cancel_event = threading.Event()
+        self._destroyed = False
+
+        self.title(f"發現新版本 {release.tag_name}")
+        self.resizable(True, True)
+        self.minsize(420, 320)
+        if icon_path and icon_path.exists() and sys.platform == "win32":
+            try:
+                self.iconbitmap(default=str(icon_path))
+            except tk.TclError:
+                pass
+
+        self.status_var = tk.StringVar(value="")
+        self._build_ui()
+        self.apply_theme(self._palette)
+        self.scroll_frame.bind_mousewheel(self)
+        self.protocol("WM_DELETE_WINDOW", self._on_close_requested)
+
+        _fit_and_center_window(self, self.scroll_frame.content, min_w=540, min_h=380)
+        _bring_to_front(self)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.configure(background=palette.bg)
+        self.scroll_frame.apply_theme(palette)
+        self.notes_text.configure(
+            background=palette.surface,
+            foreground=palette.fg,
+            insertbackground=palette.fg,
+            selectbackground=palette.select_bg,
+            selectforeground=palette.select_fg,
+        )
+        apply_windows_titlebar_theme(self, palette.is_dark)
+
+    def _build_ui(self) -> None:
+        self.scroll_frame = ScrollableFrame(self, padding=18)
+        self.scroll_frame.pack(fill="both", expand=True)
+        container = self.scroll_frame.content
+
+        ttk.Label(
+            container,
+            text=f"發現新版本：{self.release.tag_name}（目前版本：{APP_VERSION}）",
+            style="Title.TLabel",
+        ).pack(anchor="w")
+
+        self.hint_label = ttk.Label(
+            container,
+            text="更新過程會完整保留您的設定與目標路徑，無需刪除重新安裝。",
+            style="Muted.TLabel",
+            justify="left",
+        )
+        self.hint_label.pack(anchor="w", pady=(4, 12))
+
+        notes_frame = ttk.LabelFrame(container, text="更新說明", padding=8)
+        notes_frame.pack(fill="both", expand=True, pady=(0, 12))
+
+        text_wrap = ttk.Frame(notes_frame)
+        text_wrap.pack(fill="both", expand=True)
+        self.notes_text = tk.Text(text_wrap, height=7, font=APP_FONT, wrap="word")
+        notes_scroll = ttk.Scrollbar(text_wrap, orient="vertical", command=self.notes_text.yview)
+        self.notes_text.configure(yscrollcommand=notes_scroll.set)
+        self.notes_text.insert("1.0", self.release.notes or self.release.title or "（無更新說明）")
+        self.notes_text.configure(state="disabled")
+        self.notes_text.pack(side="left", fill="both", expand=True)
+        notes_scroll.pack(side="right", fill="y")
+
+        self.status_label = ttk.Label(container, textvariable=self.status_var, style="Preview.TLabel")
+        self.status_label.pack(anchor="w", pady=(0, 6))
+        self.progress = ttk.Progressbar(container, mode="determinate", maximum=100, value=0)
+        self.progress.pack(fill="x", pady=(0, 12))
+
+        btn_row = ttk.Frame(container)
+        btn_row.pack(fill="x")
+
+        self.github_btn = ttk.Button(
+            btn_row,
+            text="開啟 GitHub 頁面",
+            command=lambda: webbrowser.open(self.release.html_url),
+        )
+        self.github_btn.pack(side="left")
+
+        self.later_btn = ttk.Button(btn_row, text="稍後再說", width=12, command=self._on_close_requested)
+        self.later_btn.pack(side="right")
+
+        self.update_btn = ttk.Button(
+            btn_row,
+            text="立即原地更新",
+            width=14,
+            command=self._start_download,
+        )
+        if can_self_update() and self.release.asset_url:
+            self.update_btn.pack(side="right", padx=(0, 8))
+        elif not self.release.asset_url:
+            self.status_var.set("此版本尚未提供本平台執行檔，請開啟 GitHub 頁面確認。")
+        else:
+            self.status_var.set("目前以原始碼執行，請使用 Git 更新或點擊左側開啟 GitHub 頁面。")
+
+        def _update_wraplength(event: tk.Event) -> None:
+            wrap = max(240, event.width - 40)
+            self.hint_label.configure(wraplength=wrap)
+            self.status_label.configure(wraplength=wrap)
+
+        container.bind("<Configure>", _update_wraplength, add="+")
+
+    def _safe_after(self, callback: Callable[[], None]) -> None:
+        if not self._destroyed:
+            try:
+                self.after(0, callback)
+            except tk.TclError:
+                pass
+
+    def _start_download(self) -> None:
+        if self._downloading:
+            return
+        self._downloading = True
+        self._cancel_event.clear()
+        self.update_btn.configure(state="disabled")
+        self.later_btn.configure(text="取消")
+        self.status_var.set("正在連線下載新版執行檔...")
+        self.progress.configure(value=0, maximum=100)
+
+        def _on_progress(downloaded: int, total: int) -> None:
+            def _update() -> None:
+                if self._destroyed:
+                    return
+                if total > 0:
+                    pct = min(100.0, downloaded * 100.0 / total)
+                    self.progress.configure(value=pct)
+                    self.status_var.set(
+                        f"正在下載更新：{format_bytes(downloaded)} / {format_bytes(total)}（{pct:.0f}%）"
+                    )
+                else:
+                    self.status_var.set(f"正在下載更新：{format_bytes(downloaded)}")
+
+            self._safe_after(_update)
+
+        def _worker() -> None:
+            temp_dir = Path(tempfile.mkdtemp(prefix="sdorg_update_"))
+            try:
+                downloaded_path = download_update_asset(
+                    self.release,
+                    dest_dir=temp_dir,
+                    cancel_event=self._cancel_event,
+                    on_progress=_on_progress,
+                )
+                self._safe_after(lambda p=downloaded_path: self._on_download_ready(p))
+            except InterruptedError:
+                self._safe_after(self._on_download_cancelled)
+            except Exception as exc:
+                logger.exception("Update download failed")
+                self._safe_after(lambda e=exc: self._on_download_error(str(e)))
+
+        threading.Thread(target=_worker, name="SDUpdateDownloader", daemon=True).start()
+
+    def _on_download_ready(self, downloaded_path: Path) -> None:
+        if self._destroyed:
+            return
+        self._downloading = False
+        self.progress.configure(value=100)
+        self.status_var.set("下載完成，正在套用更新並重新啟動...")
+        try:
+            launch_in_place_update(downloaded_path)
+        except Exception as exc:
+            logger.exception("Failed launching in-place updater")
+            self._on_download_error(f"無法啟動更新程序：{exc}")
+            return
+
+        if self._on_restart_requested:
+            self._on_restart_requested()
+        else:
+            self._destroy_cleanly()
+
+    def _on_download_cancelled(self) -> None:
+        if self._destroyed:
+            return
+        self._downloading = False
+        self.status_var.set("已取消下載更新。")
+        self.progress.configure(value=0)
+        self.update_btn.configure(state="normal")
+        self.later_btn.configure(text="稍後再說")
+
+    def _on_download_error(self, message: str) -> None:
+        if self._destroyed:
+            return
+        self._downloading = False
+        self.status_var.set(f"更新失敗：{message}")
+        self.status_label.configure(style="Warn.TLabel")
+        self.update_btn.configure(state="normal")
+        self.later_btn.configure(text="關閉")
+
+    def _on_close_requested(self) -> None:
+        if self._downloading:
+            self._cancel_event.set()
+            return
+        self._destroy_cleanly()
+
+    def _destroy_cleanly(self) -> None:
+        if self._destroyed:
+            return
+        self._destroyed = True
         if self._on_closed:
             try:
                 self._on_closed()

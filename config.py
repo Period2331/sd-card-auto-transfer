@@ -47,6 +47,9 @@ DEFAULT_EXTENSIONS: list[str] = [
 
 VALID_DUPLICATE_POLICIES: tuple[str, ...] = ("skip_same_size", "rename", "overwrite")
 
+APP_VERSION = "v1.1.0"
+GITHUB_REPO = "Period2331/sd-card-auto-transfer"
+
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_VALUE_NAME = "SDCardOrganizer"
 MAC_LAUNCH_AGENT_LABEL = "com.sdcardorganizer.app"
@@ -114,6 +117,7 @@ class AppConfig:
     extensions: list[str] = field(default_factory=lambda: list(DEFAULT_EXTENSIONS))
     poll_interval_sec: float = 1.5
     remember_last_target: bool = True
+    auto_check_updates: bool = True
 
     def normalized_extensions_set(self) -> set[str]:
         return set(normalize_extensions(self.extensions))
@@ -163,6 +167,7 @@ def load_config(path: Path | None = None) -> tuple[AppConfig, bool]:
         poll_interval_sec = 1.5
 
     remember_last_target = bool(raw_data.get("remember_last_target", True))
+    auto_check_updates = bool(raw_data.get("auto_check_updates", True))
 
     cfg = AppConfig(
         default_target_dir=default_target_dir,
@@ -171,6 +176,7 @@ def load_config(path: Path | None = None) -> tuple[AppConfig, bool]:
         extensions=extensions,
         poll_interval_sec=poll_interval_sec,
         remember_last_target=remember_last_target,
+        auto_check_updates=auto_check_updates,
     )
     return cfg, False
 

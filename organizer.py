@@ -63,11 +63,20 @@ def resolve_target_folder(
     target_root: Path,
     type_folders: dict[str, Path] | None = None,
 ) -> Path:
-    """Return destination date folder for ``media``, routing into ``RAW``/``JPG`` if present."""
+    """Return destination folder for ``media``.
+
+    - If ``target_root`` contains a matching top-level ``RAW``/``JPG`` folder,
+      routes to ``<RAW|JPG>/YYYY-MM-DD``.
+    - Otherwise, for ``RAW``/``JPG`` files, routes to ``YYYY-MM-DD/raw`` or
+      ``YYYY-MM-DD/jpg``.
+    - Other formats (videos, PNG, HEIC, etc.) go directly into ``YYYY-MM-DD``.
+    """
     folders = detect_type_folders(target_root) if type_folders is None else type_folders
     media_type = classify_media_type(media.source_path)
-    if media_type and media_type in folders:
-        return folders[media_type] / media.date_str
+    if media_type in ("RAW", "JPG"):
+        if media_type in folders:
+            return folders[media_type] / media.date_str
+        return target_root / media.date_str / media_type.lower()
     return target_root / media.date_str
 
 
@@ -85,8 +94,11 @@ def build_destination_preview_groups(
 
     for media in files:
         media_type = classify_media_type(media.source_path)
-        if media_type and media_type in type_folders:
-            label = str(Path(type_folders[media_type].name) / media.date_str)
+        if media_type in ("RAW", "JPG"):
+            if media_type in type_folders:
+                label = str(Path(type_folders[media_type].name) / media.date_str)
+            else:
+                label = str(Path(media.date_str) / media_type.lower())
         else:
             label = media.date_str
         grouped_counts[label] += 1

@@ -1,0 +1,391 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from config import APP_VERSION, GITHUB_REPO
+
+_CHUNK_SIZE = 64 * 1024  # 64 KB
+_LEADING_INT_RE = re.compile(r"(\d+)")
+
+
+@dataclass(frozen=True)
+class ReleaseInfo:
+    tag_name: str
+    title: str
+    notes: str
+    html_url: str
+    asset_name: str
+    asset_url: str
+    asset_size: int
+
+
+def parse_version(tag: str) -> tuple[int, ...]:
+    """Parse version tags like ``'v1.2.3'`` or ``'1.2.0-beta'`` into integer tuples."""
+    cleaned = (tag or "").strip()
+    if cleaned.lower().startswith("v"):
+        cleaned = cleaned[1:]
+    if not cleaned:
+        return (0,)
+    parts: list[int] = []
+    for segment in cleaned.split("."):
+        m = _LEADING_INT_RE.match(segment.strip())
+        parts.append(int(m.group(1)) if m else 0)
+    return tuple(parts) if parts else (0,)
+
+
+def is_newer_version(latest_tag: str, current_tag: str) -> bool:
+    """Return True if ``latest_tag`` represents a strictly newer version than ``current_tag``."""
+    latest = parse_version(latest_tag)
+    current = parse_version(current_tag)
+    max_len = max(len(latest), len(current))
+    latest_padded = latest + (0,) * (max_len - len(latest))
+    current_padded = current + (0,) * (max_len - len(current))
+    return latest_padded > current_padded
+
+
+def select_platform_asset(assets: list[dict], platform: str | None = None) -> dict | None:
+    """Select the most appropriate release asset dict for ``platform``."""
+    plat = platform or sys.platform
+    if not assets:
+        return None
+
+    if plat == "win32":
+        candidates = [
+            a for a in assets
+            if str(a.get("name", "")).lower().endswith(".exe")
+            and a.get("browser_download_url")
+        ]
+        if not candidates:
+            return None
+        preferred = [a for a in candidates if "windows" in str(a.get("name", "")).lower()]
+        return preferred[0] if preferred else candidates[0]
+
+    if plat == "darwin":
+        candidates = [
+            a for a in assets
+            if str(a.get("name", "")).lower().endswith(".zip")
+            and a.get("browser_download_url")
+        ]
+        if not candidates:
+            return None
+        preferred = [a for a in candidates if "macos" in str(a.get("name", "")).lower()]
+        return preferred[0] if preferred else candidates[0]
+
+    return None
+
+
+def _default_fetcher(url: str, timeout: float) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"SDCardOrganizer/{APP_VERSION}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def check_for_update(
+    current_version: str = APP_VERSION,
+    repo: str = GITHUB_REPO,
+    timeout: float = 10.0,
+    fetcher: Callable[[str, float], bytes] | None = None,
+) -> tuple[ReleaseInfo | None, str | None]:
+    """Query GitHub latest release API.
+
+    Returns ``(release_info, error_message)``:
+    - ``(ReleaseInfo, None)`` when a newer version is available.
+    - ``(None, None)`` when already up to date.
+    - ``(None, error_str)`` when checking failed.
+    """
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    fetch = fetcher or _default_fetcher
+    try:
+        raw_bytes = fetch(api_url, timeout)
+        data = json.loads(raw_bytes.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None, "回應格式異常"
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+        return None, str(exc)
+
+    tag_name = str(data.get("tag_name", "")).strip()
+    if not tag_name or not is_newer_version(tag_name, current_version):
+        return None, None
+
+    assets = data.get("assets")
+    chosen = select_platform_asset(assets if isinstance(assets, list) else [])
+
+    asset_name = str(chosen.get("name", "")) if chosen else ""
+    asset_url = str(chosen.get("browser_download_url", "")) if chosen else ""
+    try:
+        asset_size = int(chosen.get("size", 0)) if chosen else 0
+    except (TypeError, ValueError):
+        asset_size = 0
+
+    info = ReleaseInfo(
+        tag_name=tag_name,
+        title=str(data.get("name") or tag_name),
+        notes=str(data.get("body") or "").strip(),
+        html_url=str(data.get("html_url") or f"https://github.com/{repo}/releases/latest"),
+        asset_name=asset_name,
+        asset_url=asset_url,
+        asset_size=asset_size,
+    )
+    return info, None
+
+
+def _default_opener(url: str, timeout: float):
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": f"SDCardOrganizer/{APP_VERSION}"},
+    )
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def download_update_asset(
+    release: ReleaseInfo,
+    dest_dir: Path,
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    opener: Callable | None = None,
+    timeout: float = 30.0,
+) -> Path:
+    """Download and validate the release asset into ``dest_dir``."""
+    if not release.asset_url:
+        raise ValueError("此版本未提供目前系統對應的執行檔下載連結。")
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    filename = release.asset_name or "update.bin"
+    dest_path = dest_dir / filename
+    open_fn = opener or _default_opener
+
+    downloaded = 0
+    total = max(0, int(release.asset_size or 0))
+    try:
+        with open_fn(release.asset_url, timeout) as resp:
+            if total == 0:
+                header_len = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
+                if header_len and str(header_len).isdigit():
+                    total = int(header_len)
+
+            with dest_path.open("wb") as out_fp:
+                while True:
+                    if cancel_event and cancel_event.is_set():
+                        raise InterruptedError("已取消下載")
+                    chunk = resp.read(_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    out_fp.write(chunk)
+                    downloaded += len(chunk)
+                    if on_progress is not None:
+                        on_progress(downloaded, total)
+    except Exception:
+        try:
+            dest_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    # Validate downloaded payload
+    actual_size = dest_path.stat().st_size if dest_path.exists() else 0
+    if actual_size <= 0:
+        dest_path.unlink(missing_ok=True)
+        raise ValueError("下載的檔案是空的。")
+
+    if release.asset_size > 0 and actual_size != release.asset_size:
+        dest_path.unlink(missing_ok=True)
+        raise ValueError(f"檔案大小不符（預期 {release.asset_size} bytes，實際 {actual_size} bytes）。")
+
+    suffix = dest_path.suffix.lower()
+    if suffix == ".exe":
+        with dest_path.open("rb") as fp:
+            magic = fp.read(2)
+        if magic != b"MZ":
+            dest_path.unlink(missing_ok=True)
+            raise ValueError("下載的執行檔格式無效（缺少 MZ 檔頭）。")
+    elif suffix == ".zip":
+        if not zipfile.is_zipfile(dest_path):
+            dest_path.unlink(missing_ok=True)
+            raise ValueError("下載的壓縮檔格式無效或已損毀。")
+
+    return dest_path
+
+
+def can_self_update() -> bool:
+    """Return True only when running as a frozen Windows .exe or macOS .app."""
+    return bool(getattr(sys, "frozen", False)) and sys.platform in ("win32", "darwin")
+
+
+def find_macos_app_bundle(executable_path: Path) -> Path | None:
+    """Walk parent directories of ``executable_path`` to locate enclosing ``.app`` bundle."""
+    resolved = executable_path.resolve()
+    for parent in resolved.parents:
+        if parent.suffix.lower() == ".app":
+            return parent
+    return None
+
+
+def build_windows_updater_script(
+    pid: int,
+    downloaded_exe: Path,
+    target_exe: Path,
+    temp_dir: Path,
+) -> str:
+    """Generate a safe Windows batch script that waits for exit, swaps .exe in place, and relaunches."""
+    src = str(downloaded_exe)
+    dst = str(target_exe)
+    bak = f"{dst}.old"
+    tmp = str(temp_dir)
+    return (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        f'set "PID={int(pid)}"\r\n'
+        f'set "SRC={src}"\r\n'
+        f'set "DST={dst}"\r\n'
+        f'set "BAK={bak}"\r\n'
+        f'set "TMPDIR={tmp}"\r\n'
+        "set /a TRIES=0\r\n"
+        ":wait_loop\r\n"
+        'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
+        "if errorlevel 1 goto do_swap\r\n"
+        "set /a TRIES+=1\r\n"
+        "if %TRIES% GEQ 30 goto do_swap\r\n"
+        "timeout /t 1 /nobreak >nul\r\n"
+        "goto wait_loop\r\n"
+        ":do_swap\r\n"
+        'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1\r\n'
+        'if exist "%DST%" move /y "%DST%" "%BAK%" >nul 2>&1\r\n'
+        'move /y "%SRC%" "%DST%" >nul 2>&1\r\n'
+        "if errorlevel 1 (\r\n"
+        '  if exist "%BAK%" move /y "%BAK%" "%DST%" >nul 2>&1\r\n'
+        "  goto cleanup\r\n"
+        ")\r\n"
+        'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1\r\n'
+        'start "" "%DST%"\r\n'
+        ":cleanup\r\n"
+        'if exist "%TMPDIR%" rmdir /s /q "%TMPDIR%" >nul 2>&1\r\n'
+        'del /f /q "%~f0" >nul 2>&1\r\n'
+    )
+
+
+def build_macos_updater_script(
+    pid: int,
+    downloaded_zip: Path,
+    app_bundle: Path,
+    temp_dir: Path,
+) -> str:
+    """Generate a bash script that waits for exit, replaces .app in place, and relaunches."""
+    zip_q = _sh_quote(str(downloaded_zip))
+    app_q = _sh_quote(str(app_bundle))
+    bak_q = _sh_quote(f"{app_bundle}.bak")
+    tmp_q = _sh_quote(str(temp_dir))
+    extract_q = _sh_quote(str(temp_dir / "extracted"))
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -u\n"
+        f"PID={int(pid)}\n"
+        f"ZIP_PATH={zip_q}\n"
+        f"APP_BUNDLE={app_q}\n"
+        f"BAK_BUNDLE={bak_q}\n"
+        f"TMP_DIR={tmp_q}\n"
+        f"EXTRACT_DIR={extract_q}\n"
+        "TRIES=0\n"
+        'while kill -0 "$PID" 2>/dev/null; do\n'
+        "  TRIES=$((TRIES + 1))\n"
+        '  if [ "$TRIES" -ge 30 ]; then\n'
+        "    break\n"
+        "  fi\n"
+        "  sleep 1\n"
+        "done\n"
+        'rm -rf "$EXTRACT_DIR"\n'
+        'mkdir -p "$EXTRACT_DIR"\n'
+        'if ! ditto -x -k "$ZIP_PATH" "$EXTRACT_DIR"; then\n'
+        '  rm -rf "$TMP_DIR"\n'
+        '  rm -f "$0"\n'
+        "  exit 1\n"
+        "fi\n"
+        'NEW_APP="$(find "$EXTRACT_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)"\n'
+        'if [ -z "$NEW_APP" ]; then\n'
+        '  rm -rf "$TMP_DIR"\n'
+        '  rm -f "$0"\n'
+        "  exit 1\n"
+        "fi\n"
+        'rm -rf "$BAK_BUNDLE"\n'
+        'if [ -d "$APP_BUNDLE" ]; then\n'
+        '  mv "$APP_BUNDLE" "$BAK_BUNDLE" || { rm -rf "$TMP_DIR"; rm -f "$0"; exit 1; }\n'
+        "fi\n"
+        'if mv "$NEW_APP" "$APP_BUNDLE"; then\n'
+        '  rm -rf "$BAK_BUNDLE"\n'
+        '  xattr -cr "$APP_BUNDLE" 2>/dev/null || true\n'
+        '  open "$APP_BUNDLE"\n'
+        "else\n"
+        '  if [ -d "$BAK_BUNDLE" ]; then\n'
+        '    mv "$BAK_BUNDLE" "$APP_BUNDLE"\n'
+        "  fi\n"
+        "fi\n"
+        'rm -rf "$TMP_DIR"\n'
+        'rm -f "$0"\n'
+    )
+
+
+def _sh_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def launch_in_place_update(downloaded_file: Path, pid: int | None = None) -> None:
+    """Spawn a detached helper script that replaces the running binary and restarts it."""
+    current_pid = os.getpid() if pid is None else pid
+    temp_dir = downloaded_file.resolve().parent
+
+    if sys.platform == "win32":
+        target_exe = Path(sys.executable).resolve()
+        script_path = Path(tempfile.gettempdir()) / f"sdorg_update_{current_pid}.bat"
+        script_text = build_windows_updater_script(
+            pid=current_pid,
+            downloaded_exe=downloaded_file.resolve(),
+            target_exe=target_exe,
+            temp_dir=temp_dir,
+        )
+        script_path.write_text(script_text, encoding="utf-8")
+        creation_flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(script_path)],
+            creationflags=creation_flags,
+            close_fds=True,
+        )
+        return
+
+    if sys.platform == "darwin":
+        app_bundle = find_macos_app_bundle(Path(sys.executable))
+        if app_bundle is None:
+            raise RuntimeError("找不到目前執行中的 .app 套件位置。")
+        script_path = Path(tempfile.gettempdir()) / f"sdorg_update_{current_pid}.sh"
+        script_text = build_macos_updater_script(
+            pid=current_pid,
+            downloaded_zip=downloaded_file.resolve(),
+            app_bundle=app_bundle,
+            temp_dir=temp_dir,
+        )
+        script_path.write_text(script_text, encoding="utf-8")
+        os.chmod(script_path, 0o700)
+        subprocess.Popen(
+            ["/bin/bash", str(script_path)],
+            start_new_session=True,
+            close_fds=True,
+        )
+        return
+
+    raise RuntimeError("目前平台不支援自動原地更新。")

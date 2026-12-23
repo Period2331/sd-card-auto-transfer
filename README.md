@@ -8,8 +8,8 @@
 
 ## 立即下載
 
-- **Windows**：[SDCardOrganizer-v1.0.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.0.0/SDCardOrganizer-v1.0.0-windows-x64.exe)
-- **macOS**：[SDCardOrganizer-v1.0.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.0.0/SDCardOrganizer-v1.0.0-macos.zip)
+- **Windows**：[SDCardOrganizer-v1.1.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.1.0/SDCardOrganizer-v1.1.0-windows-x64.exe)
+- **macOS**：[SDCardOrganizer-v1.1.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.1.0/SDCardOrganizer-v1.1.0-macos.zip)
 
 > **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
 
@@ -17,20 +17,23 @@
 
 1. **背景自動偵測 SD 卡**：預設只觸發含有 `DCIM` 資料夾的卸除式裝置，避免一般隨身碟誤觸（可在設定中取消勾選）。
 2. **確認與選擇目標位置**：偵測後立即掃描並預覽每個 `YYYY-MM-DD` 資料夾的檔案數與總大小，匯入前可自由瀏覽選擇要放的位置，也能勾選「記住此位置作為下次預設目標資料夾」。
-3. **單層日期資料夾結構**：例如選擇 `D:\Photos`，會自動建立：
-   - `D:\Photos\2026-12-20\IMG_0001.JPG`
-   - `D:\Photos\2026-12-22\DSC_0015.ARW`
-4. **自動偵測 `RAW` / `JPG` 分類資料夾**：若目標資料夾內已存在名為 `RAW` 或 `JPG` 的子資料夾（不區分大小寫），會自動將新建的 `YYYY-MM-DD` 日期資料夾依檔案類型放入對應資料夾（其他格式如影片、PNG、HEIC 仍直接放於目標資料夾下的 `YYYY-MM-DD`）：
-   - `D:\Photos\JPG\2026-12-22\IMG_0001.JPG`
-   - `D:\Photos\RAW\2026-12-22\IMG_0001.CR2`
-5. **重複檔案保護**：預設略過同資料夾內檔名與大小完全相同的檔案；也可改為「一律自動重新命名」或「覆蓋既有檔案」。
-6. **跟隨系統淺色 / 深色模式**：自動偵測 Windows / macOS 系統外觀（含 Windows 深色標題列），並在系統切換深淺色時即時套用。
-7. **整頁捲動與高 DPI 支援**：視窗縮小時可透過滑鼠滾輪或右側捲軸整頁上下捲動，文字會自動換行不裁切。
+3. **自動依 `RAW` / `JPG` 分類資料夾**（影片、PNG、HEIC 等其他格式直接放於 `YYYY-MM-DD` 下）：
+   - 若目標資料夾內**已有** `RAW` / `JPG` 子資料夾（不區分大小寫），將日期資料夾放入對應類型資料夾：
+     - `D:\Photos\JPG\2026-12-22\IMG_0001.JPG`
+     - `D:\Photos\RAW\2026-12-22\IMG_0001.CR2`
+   - 若目標資料夾內**沒有** `RAW` / `JPG` 子資料夾，自動在日期資料夾下建立 `jpg` / `raw` 子資料夾：
+     - `D:\Photos\2026-12-22\jpg\IMG_0001.JPG`
+     - `D:\Photos\2026-12-22\raw\IMG_0001.CR2`
+4. **重複檔案保護**：預設略過同資料夾內檔名與大小完全相同的檔案；也可改為「一律自動重新命名」或「覆蓋既有檔案」。
+5. **跟隨系統淺色 / 深色模式**：自動偵測 Windows / macOS 系統外觀（含 Windows 深色標題列），並在系統切換深淺色時即時套用。
+6. **整頁捲動與高 DPI 支援**：視窗縮小時可透過滑鼠滾輪或右側捲軸整頁上下捲動，文字會自動換行不裁切。
+7. **內建檢查更新與一鍵原地更新**：啟動時自動檢查 GitHub Releases 是否有新版本，也可從選單點選「檢查更新...」一鍵下載覆蓋並自動重啟；全程保留原有設定與目標路徑，無需刪除重新安裝（Windows / macOS 皆支援）。
 8. **系統匣右鍵選單**（macOS 為精簡控制視窗）：
    - 手動掃描資料夾 / 裝置...
    - 開啟上次目標資料夾
    - 暫停 / 恢復自動偵測
    - 設定...（雙擊系統匣圖示也可開啟）
+   - 檢查更新...
    - 開啟紀錄檔
    - 結束程式
 

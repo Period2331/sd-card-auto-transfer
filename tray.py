@@ -61,6 +61,7 @@ if sys.platform == "win32":
     CMD_OPEN_LAST_TARGET = 1002
     CMD_TOGGLE_PAUSE = 1003
     CMD_SETTINGS = 1004
+    CMD_CHECK_UPDATE = 1007
     CMD_OPEN_LOG = 1005
     CMD_QUIT = 1006
 
@@ -271,6 +272,7 @@ if sys.platform == "win32":
                 _user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
                 _user32.AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PAUSE, pause_label)
                 _user32.AppendMenuW(menu, MF_STRING, CMD_SETTINGS, "設定...")
+                _user32.AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, "檢查更新...")
                 _user32.AppendMenuW(menu, MF_STRING, CMD_OPEN_LOG, "開啟紀錄檔")
                 _user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
                 _user32.AppendMenuW(menu, MF_STRING, CMD_QUIT, "結束程式")
@@ -297,6 +299,7 @@ if sys.platform == "win32":
                 CMD_OPEN_LAST_TARGET: "open_last_target",
                 CMD_TOGGLE_PAUSE: "toggle_pause",
                 CMD_SETTINGS: "open_settings",
+                CMD_CHECK_UPDATE: "check_update",
                 CMD_OPEN_LOG: "open_log",
                 CMD_QUIT: "quit",
             }

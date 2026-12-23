@@ -232,43 +232,48 @@ class TestOrganizer(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_scan_and_copy_workflow(self) -> None:
+        cr2 = self.sd_root / "DCIM" / "100CANON" / "IMG_0002.CR2"
+        cr2.write_bytes(_build_tiff_with_exif(datetime_original="2026:12:22 14:30:00"))
+
         exts = set(DEFAULT_EXTENSIONS)
         scan = scan_source(self.sd_root, extensions=exts)
 
-        self.assertEqual(len(scan.files), 3)
+        self.assertEqual(len(scan.files), 4)
         self.assertEqual([g.date_str for g in scan.groups], ["2025-08-15", "2026-12-22"])
         self.assertEqual(len(scan.groups[0].files), 1)
-        self.assertEqual(len(scan.groups[1].files), 2)
+        self.assertEqual(len(scan.groups[1].files), 3)
 
-        # First copy
+        # Without top-level RAW/JPG folders, JPG/RAW go into YYYY-MM-DD/jpg and YYYY-MM-DD/raw
         res1 = copy_media_files(scan.files, self.dest_root, duplicate_policy="skip_same_size")
-        self.assertEqual((res1.copied, res1.skipped, res1.failed, res1.cancelled), (3, 0, 0, False))
-        self.assertTrue((self.dest_root / "2025-08-15" / "IMG_0001.JPG").exists())
-        self.assertTrue((self.dest_root / "2026-12-22" / "IMG_0002.JPG").exists())
+        self.assertEqual((res1.copied, res1.skipped, res1.failed, res1.cancelled), (4, 0, 0, False))
+        self.assertTrue((self.dest_root / "2025-08-15" / "jpg" / "IMG_0001.JPG").exists())
+        self.assertTrue((self.dest_root / "2026-12-22" / "jpg" / "IMG_0002.JPG").exists())
+        self.assertTrue((self.dest_root / "2026-12-22" / "raw" / "IMG_0002.CR2").exists())
         self.assertTrue((self.dest_root / "2026-12-22" / "C0001.MP4").exists())
         # Originals must stay intact
         self.assertTrue(self.jpg1.exists())
         self.assertTrue(self.jpg2.exists())
+        self.assertTrue(cr2.exists())
         self.assertTrue(self.mp4.exists())
         # mtime preserved
-        copied_mtime = (self.dest_root / "2025-08-15" / "IMG_0001.JPG").stat().st_mtime
+        copied_mtime = (self.dest_root / "2025-08-15" / "jpg" / "IMG_0001.JPG").stat().st_mtime
         self.assertAlmostEqual(copied_mtime, self.jpg1_mtime, delta=2.0)
 
-        # Second copy with skip_same_size skips all 3
+        # Second copy with skip_same_size skips all 4
         res2 = copy_media_files(scan.files, self.dest_root, duplicate_policy="skip_same_size")
-        self.assertEqual((res2.copied, res2.skipped, res2.failed), (0, 3, 0))
+        self.assertEqual((res2.copied, res2.skipped, res2.failed), (0, 4, 0))
 
         # Modify destination file size -> skip_same_size renames to _1
-        dest_jpg1 = self.dest_root / "2025-08-15" / "IMG_0001.JPG"
+        dest_jpg1 = self.dest_root / "2025-08-15" / "jpg" / "IMG_0001.JPG"
         dest_jpg1.write_bytes(b"different content size")
         res3 = copy_media_files([scan.files[0]], self.dest_root, duplicate_policy="skip_same_size")
         self.assertEqual((res3.copied, res3.skipped, res3.failed), (1, 0, 0))
-        self.assertTrue((self.dest_root / "2025-08-15" / "IMG_0001_1.JPG").exists())
+        self.assertTrue((self.dest_root / "2025-08-15" / "jpg" / "IMG_0001_1.JPG").exists())
 
         # Rename policy always creates _2
         res4 = copy_media_files([scan.files[0]], self.dest_root, duplicate_policy="rename")
         self.assertEqual((res4.copied, res4.skipped, res4.failed), (1, 0, 0))
-        self.assertTrue((self.dest_root / "2025-08-15" / "IMG_0001_2.JPG").exists())
+        self.assertTrue((self.dest_root / "2025-08-15" / "jpg" / "IMG_0001_2.JPG").exists())
 
         # Overwrite policy replaces original destination file
         res5 = copy_media_files([scan.files[0]], self.dest_root, duplicate_policy="overwrite")
@@ -330,12 +335,13 @@ class TestOrganizer(unittest.TestCase):
         self.assertEqual(detected["RAW"].name, "raw")
         labels = [r[0] for r in rows]
         self.assertIn(str(Path("raw") / "2026-12-22"), labels)
-        self.assertIn("2026-12-22", labels)  # JPG + MP4 both stay directly under target_root
+        self.assertIn(str(Path("2026-12-22") / "jpg"), labels)  # No top-level JPG -> YYYY-MM-DD/jpg
+        self.assertIn("2026-12-22", labels)  # MP4 stays directly under target_root
 
         res = copy_media_files(scan.files, self.dest_root, duplicate_policy="skip_same_size")
         self.assertEqual((res.copied, res.skipped, res.failed), (4, 0, 0))
         self.assertTrue((self.dest_root / "raw" / "2026-12-22" / "IMG_0002.CR2").exists())
-        self.assertTrue((self.dest_root / "2026-12-22" / "IMG_0002.JPG").exists())
+        self.assertTrue((self.dest_root / "2026-12-22" / "jpg" / "IMG_0002.JPG").exists())
         self.assertTrue((self.dest_root / "2026-12-22" / "C0001.MP4").exists())
 
 
@@ -477,6 +483,205 @@ class TestThemeAndPackaging(unittest.TestCase):
                 imp.apply_theme(p_light)
                 self.assertEqual(imp.scroll_frame.canvas.cget("background"), LIGHT_PALETTE.bg)
                 imp._on_close_requested()
+        finally:
+            root.destroy()
+
+
+class TestUpdater(unittest.TestCase):
+    def test_version_parsing_and_comparison(self) -> None:
+        from updater import is_newer_version, parse_version
+
+        self.assertEqual(parse_version("v1.0.0"), (1, 0, 0))
+        self.assertEqual(parse_version("2.1"), (2, 1))
+        self.assertEqual(parse_version("v1.2.3-beta"), (1, 2, 3))
+        self.assertTrue(is_newer_version("v1.1.0", "v1.0.0"))
+        self.assertTrue(is_newer_version("v1.0.1", "v1.0"))
+        self.assertFalse(is_newer_version("v1.0.0", "v1.0.0"))
+        self.assertFalse(is_newer_version("v0.9.9", "v1.0.0"))
+
+    def test_select_platform_asset(self) -> None:
+        from updater import select_platform_asset
+
+        assets = [
+            {"name": "app-v1.2.0-macos.zip", "browser_download_url": "https://example.com/mac.zip"},
+            {"name": "app-v1.2.0-windows-x64.exe", "browser_download_url": "https://example.com/win.exe"},
+        ]
+        win = select_platform_asset(assets, platform="win32")
+        mac = select_platform_asset(assets, platform="darwin")
+        linux = select_platform_asset(assets, platform="linux")
+        self.assertIsNotNone(win)
+        self.assertEqual(win["name"], "app-v1.2.0-windows-x64.exe")
+        self.assertIsNotNone(mac)
+        self.assertEqual(mac["name"], "app-v1.2.0-macos.zip")
+        self.assertIsNone(linux)
+
+    def test_check_for_update_mocked(self) -> None:
+        import json
+
+        from updater import check_for_update
+
+        payload = {
+            "tag_name": "v2.0.0",
+            "name": "Release v2.0.0",
+            "body": "Bug fixes",
+            "html_url": "https://github.com/example/repo/releases/tag/v2.0.0",
+            "assets": [
+                {
+                    "name": "SDCardOrganizer-v2.0.0-windows-x64.exe",
+                    "browser_download_url": "https://example.com/win.exe",
+                    "size": 100,
+                },
+                {
+                    "name": "SDCardOrganizer-v2.0.0-macos.zip",
+                    "browser_download_url": "https://example.com/mac.zip",
+                    "size": 200,
+                },
+            ],
+        }
+        raw = json.dumps(payload).encode("utf-8")
+
+        rel, err = check_for_update(current_version="v1.1.0", fetcher=lambda _u, _t: raw)
+        self.assertIsNone(err)
+        self.assertIsNotNone(rel)
+        self.assertEqual(rel.tag_name, "v2.0.0")
+        self.assertTrue(rel.asset_url.startswith("https://example.com/"))
+
+        rel2, err2 = check_for_update(current_version="v2.0.0", fetcher=lambda _u, _t: raw)
+        self.assertIsNone(rel2)
+        self.assertIsNone(err2)
+
+        def _boom(_u: str, _t: float) -> bytes:
+            raise OSError("offline")
+
+        rel3, err3 = check_for_update(current_version="v1.0.0", fetcher=_boom)
+        self.assertIsNone(rel3)
+        self.assertIn("offline", err3 or "")
+
+    def test_download_update_asset_validation(self) -> None:
+        import io
+
+        from updater import ReleaseInfo, download_update_asset
+
+        class _FakeResp(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            valid_exe = b"MZ" + b"\x00" * 126
+            rel_ok = ReleaseInfo(
+                tag_name="v2.0.0",
+                title="v2.0.0",
+                notes="",
+                html_url="https://example.com",
+                asset_name="test.exe",
+                asset_url="https://example.com/test.exe",
+                asset_size=len(valid_exe),
+            )
+            out = download_update_asset(
+                rel_ok,
+                dest_dir=dest,
+                opener=lambda _u, _t: _FakeResp(valid_exe),
+            )
+            self.assertTrue(out.exists())
+            self.assertEqual(out.read_bytes(), valid_exe)
+
+            # Corrupt HTML pretending to be .exe must be rejected and removed
+            bad_bytes = b"<html>error</html>"
+            rel_bad = ReleaseInfo(
+                tag_name="v2.0.0",
+                title="v2.0.0",
+                notes="",
+                html_url="https://example.com",
+                asset_name="bad.exe",
+                asset_url="https://example.com/bad.exe",
+                asset_size=len(bad_bytes),
+            )
+            with self.assertRaises(ValueError):
+                download_update_asset(
+                    rel_bad,
+                    dest_dir=dest,
+                    opener=lambda _u, _t: _FakeResp(bad_bytes),
+                )
+            self.assertFalse((dest / "bad.exe").exists())
+
+            # Cancelled download must raise InterruptedError and remove partial file
+            cancel = threading.Event()
+            cancel.set()
+            with self.assertRaises(InterruptedError):
+                download_update_asset(
+                    rel_ok,
+                    dest_dir=dest,
+                    cancel_event=cancel,
+                    opener=lambda _u, _t: _FakeResp(valid_exe),
+                )
+            self.assertFalse((dest / "bad.exe").exists())
+
+    def test_updater_script_generation(self) -> None:
+        from updater import (
+            build_macos_updater_script,
+            build_windows_updater_script,
+            find_macos_app_bundle,
+        )
+
+        win_script = build_windows_updater_script(
+            pid=1234,
+            downloaded_exe=Path(r"C:\Temp\new.exe"),
+            target_exe=Path(r"C:\Apps\SDCardOrganizer.exe"),
+            temp_dir=Path(r"C:\Temp\sdorg"),
+        )
+        self.assertIn("1234", win_script)
+        self.assertIn("tasklist", win_script)
+        self.assertIn(".old", win_script)
+        self.assertIn('start "" "%DST%"', win_script)
+
+        mac_script = build_macos_updater_script(
+            pid=5678,
+            downloaded_zip=Path("/tmp/sdorg/new.zip"),
+            app_bundle=Path("/Applications/SDCardOrganizer.app"),
+            temp_dir=Path("/tmp/sdorg"),
+        )
+        self.assertIn("PID=5678", mac_script)
+        self.assertIn("ditto -x -k", mac_script)
+        self.assertIn(".bak", mac_script)
+        self.assertIn('open "$APP_BUNDLE"', mac_script)
+        self.assertIn("xattr -cr", mac_script)
+
+        found = find_macos_app_bundle(Path("/Applications/SDCardOrganizer.app/Contents/MacOS/SDCardOrganizer"))
+        self.assertIsNotNone(found)
+        self.assertEqual(found.name, "SDCardOrganizer.app")
+
+    def test_update_dialog_theme_switching(self) -> None:
+        import tkinter as tk
+
+        import ui
+        from theme import DARK_PALETTE, LIGHT_PALETTE, apply_ttk_theme
+        from updater import ReleaseInfo
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            p_dark = apply_ttk_theme(root, True)
+            p_light = apply_ttk_theme(root, False)
+            rel = ReleaseInfo(
+                tag_name="v2.0.0",
+                title="v2.0.0",
+                notes="New feature list",
+                html_url="https://example.com",
+                asset_name="app.exe",
+                asset_url="https://example.com/app.exe",
+                asset_size=1024,
+            )
+            dlg = ui.UpdateDialog(root, rel, palette=p_dark)
+            self.assertEqual(dlg.scroll_frame.canvas.cget("background"), DARK_PALETTE.bg)
+            dlg.apply_theme(p_light)
+            self.assertEqual(dlg.scroll_frame.canvas.cget("background"), LIGHT_PALETTE.bg)
+            dlg._on_close_requested()
         finally:
             root.destroy()
 

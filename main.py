@@ -5,17 +5,19 @@ import os
 import queue
 import sys
 import tempfile
+import threading
 import tkinter as tk
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from config import AppConfig, get_app_dir, load_config, open_in_file_manager
+from config import APP_VERSION, AppConfig, get_app_dir, load_config, open_in_file_manager
 from detector import DriveInfo, DriveWatcher
 from icon_gen import ensure_icon_file
 from theme import apply_windows_titlebar_theme, is_system_dark_mode
 from tray import TrayIcon
-from ui import ImportDialog, SettingsDialog, configure_ttk_styles
+from ui import ImportDialog, SettingsDialog, UpdateDialog, configure_ttk_styles
+from updater import ReleaseInfo, check_for_update
 
 if sys.platform == "win32":
     import ctypes
@@ -130,6 +132,8 @@ class SDOrganizerApp:
         self.event_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self._open_import_dialogs: dict[str, ImportDialog] = {}
         self._settings_dialog: SettingsDialog | None = None
+        self._update_dialog: UpdateDialog | None = None
+        self._checking_update = False
         self._quitting = False
 
         self.watcher = DriveWatcher(
@@ -174,6 +178,9 @@ class SDOrganizerApp:
         )
         self._control_pause_btn.pack(fill="x", pady=(0, 6))
         ttk.Button(btn_grid, text="設定...", command=self._open_settings_dialog).pack(
+            fill="x", pady=(0, 6)
+        )
+        ttk.Button(btn_grid, text="檢查更新...", command=lambda: self._start_update_check(manual=True)).pack(
             fill="x", pady=(0, 6)
         )
         ttk.Button(btn_grid, text="開啟紀錄檔", command=self._handle_open_log).pack(
@@ -313,6 +320,59 @@ class SDOrganizerApp:
         except OSError as exc:
             messagebox.showerror("開啟失敗", f"無法開啟紀錄檔：\n{exc}", parent=self.root)
 
+    def _start_update_check(self, manual: bool = True) -> None:
+        if self._checking_update:
+            return
+        self._checking_update = True
+
+        def _worker() -> None:
+            release, err = check_for_update(current_version=APP_VERSION)
+            self.event_queue.put(("update_check_result", (release, err, manual)))
+
+        threading.Thread(target=_worker, name="SDUpdateChecker", daemon=True).start()
+
+    def _handle_update_check_result(
+        self,
+        release: ReleaseInfo | None,
+        error: str | None,
+        manual: bool,
+    ) -> None:
+        self._checking_update = False
+        if release is not None:
+            if self._update_dialog is not None and self._update_dialog.winfo_exists():
+                self._update_dialog.deiconify()
+                self._update_dialog.lift()
+                self._update_dialog.focus_force()
+                return
+
+            def _on_closed() -> None:
+                self._update_dialog = None
+
+            self._update_dialog = UpdateDialog(
+                master=self.root,
+                release=release,
+                icon_path=self.icon_path,
+                palette=self._palette,
+                on_restart_requested=self.quit,
+                on_closed=_on_closed,
+            )
+            return
+
+        if not manual:
+            return
+        if error:
+            messagebox.showwarning(
+                "檢查更新失敗",
+                f"無法連線至 GitHub 檢查更新：\n{error}",
+                parent=self.root,
+            )
+        else:
+            messagebox.showinfo(
+                "已是最新版本",
+                f"目前已經是最新版本（{APP_VERSION}）。",
+                parent=self.root,
+            )
+
     def _poll_events(self) -> None:
         if self._quitting:
             return
@@ -332,6 +392,11 @@ class SDOrganizerApp:
                 self._handle_toggle_pause()
             elif event_name == "open_settings":
                 self._open_settings_dialog()
+            elif event_name == "check_update":
+                self._start_update_check(manual=True)
+            elif event_name == "update_check_result" and isinstance(payload, tuple):
+                release, err, manual = payload
+                self._handle_update_check_result(release, err, bool(manual))
             elif event_name == "open_log":
                 self._handle_open_log()
             elif event_name == "quit":
@@ -356,6 +421,8 @@ class SDOrganizerApp:
                         dlg.apply_theme(self._palette)
                 if self._settings_dialog is not None and self._settings_dialog.winfo_exists():
                     self._settings_dialog.apply_theme(self._palette)
+                if self._update_dialog is not None and self._update_dialog.winfo_exists():
+                    self._update_dialog.apply_theme(self._palette)
         except Exception:
             self.logger.exception("Error while checking system theme")
         self.root.after(2000, self._poll_theme)
@@ -371,6 +438,9 @@ class SDOrganizerApp:
 
         if self._open_settings_on_start:
             self.root.after(200, self._open_settings_dialog)
+
+        if self.config.auto_check_updates:
+            self.root.after(4000, lambda: self._start_update_check(manual=False))
 
         self.root.after(150, self._poll_events)
         self.root.after(2000, self._poll_theme)
@@ -394,6 +464,12 @@ class SDOrganizerApp:
             try:
                 if self._settings_dialog.winfo_exists():
                     self._settings_dialog.destroy()
+            except tk.TclError:
+                pass
+        if self._update_dialog is not None:
+            try:
+                if self._update_dialog.winfo_exists():
+                    self._update_dialog.destroy()
             except tk.TclError:
                 pass
         self.root.quit()

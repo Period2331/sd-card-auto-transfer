@@ -146,6 +146,104 @@ def apply_windows_titlebar_theme(win: tk.Misc, dark: bool) -> None:
         pass
 
 
+def _make_checkbox_image(
+    master: tk.Misc,
+    fill: str,
+    border: str,
+    check_color: str | None = None,
+    size: int = 16,
+) -> tk.PhotoImage:
+    """Create a crisp 16x16 rounded-square checkbox PhotoImage with an optional ✓ mark."""
+    img = tk.PhotoImage(master=master, width=size, height=size)
+    corners = {(1, 1), (size - 2, 1), (1, size - 2), (size - 2, size - 2)}
+
+    # Draw box body and 1px border
+    for y in range(1, size - 1):
+        for x in range(1, size - 1):
+            if (x, y) in corners:
+                continue
+            on_edge = x == 1 or x == size - 2 or y == 1 or y == size - 2
+            adjacent_corner = (
+                (x in (2, size - 3) and y in (1, size - 2))
+                or (y in (2, size - 3) and x in (1, size - 2))
+            )
+            if on_edge or adjacent_corner:
+                img.put(border, (x, y))
+            else:
+                img.put(fill, (x, y))
+
+    # Draw clean 2px-thick ✓ checkmark: (3,8)->(6,11)->(12,4)
+    if check_color:
+        stroke: set[tuple[int, int]] = set()
+        for i in range(4):  # (3,8) -> (6,11)
+            x, y = 3 + i, 8 + i
+            stroke.add((x, y))
+            stroke.add((x, y - 1))
+        for i in range(7):  # (6,11) -> (12,5) / (12,4)
+            x, y = 6 + i, 11 - i
+            stroke.add((x, y))
+            stroke.add((x, y - 1))
+        for x, y in stroke:
+            if 2 <= x <= size - 3 and 2 <= y <= size - 3:
+                img.put(check_color, (x, y))
+
+    return img
+
+
+def _ensure_dark_checkbutton_element(root: tk.Misc, style: ttk.Style) -> None:
+    """Register a custom image-based ✓ checkbox element for the clam dark theme."""
+    element_name = "SDDark.Checkbutton.indicator"
+    if not hasattr(root, "_sdorg_chk_images"):
+        root._sdorg_chk_images = {
+            "unchecked": _make_checkbox_image(root, fill="#2B2B2B", border="#7A7A7A"),
+            "unchecked_hover": _make_checkbox_image(root, fill="#353535", border="#A8A8A8"),
+            "unchecked_disabled": _make_checkbox_image(root, fill="#252525", border="#4A4A4A"),
+            "checked": _make_checkbox_image(root, fill="#3B82F6", border="#3B82F6", check_color="#FFFFFF"),
+            "checked_hover": _make_checkbox_image(root, fill="#60A5FA", border="#60A5FA", check_color="#FFFFFF"),
+            "checked_disabled": _make_checkbox_image(root, fill="#3A4B63", border="#3A4B63", check_color="#B0B0B0"),
+        }
+    imgs = root._sdorg_chk_images
+    if element_name not in style.element_names():
+        try:
+            style.element_create(
+                element_name,
+                "image",
+                imgs["unchecked"],
+                ("selected", "disabled", imgs["checked_disabled"]),
+                ("disabled", imgs["unchecked_disabled"]),
+                ("selected", "active", imgs["checked_hover"]),
+                ("selected", imgs["checked"]),
+                ("active", imgs["unchecked_hover"]),
+                width=20,
+                sticky="w",
+            )
+        except tk.TclError:
+            pass
+
+    style.layout(
+        "TCheckbutton",
+        [
+            (
+                "Checkbutton.padding",
+                {
+                    "sticky": "nswe",
+                    "children": [
+                        (element_name, {"side": "left", "sticky": ""}),
+                        (
+                            "Checkbutton.focus",
+                            {
+                                "side": "left",
+                                "sticky": "w",
+                                "children": [("Checkbutton.label", {"sticky": "nswe"})],
+                            },
+                        ),
+                    ],
+                },
+            )
+        ],
+    )
+
+
 def apply_ttk_theme(root: tk.Misc, dark: bool) -> ThemePalette:
     """Configure ttk styles for light or dark mode and return the active ThemePalette."""
     app_font, app_font_bold, app_font_title, app_font_small = get_ui_fonts()
@@ -204,23 +302,16 @@ def apply_ttk_theme(root: tk.Misc, dark: bool) -> ThemePalette:
             foreground=[("disabled", "#6E6E6E")],
         )
 
+        _ensure_dark_checkbutton_element(root, style)
         style.configure(
             "TCheckbutton",
             background=palette.bg,
             foreground=palette.fg,
-            indicatorbackground=palette.surface,
-            indicatorforeground=palette.fg,
             font=app_font,
         )
         style.map(
             "TCheckbutton",
             background=[("active", palette.bg)],
-            indicatorbackground=[
-                ("selected", palette.accent),
-                ("active", palette.hover),
-                ("!selected", palette.surface),
-            ],
-            indicatorforeground=[("selected", "#111111")],
             foreground=[("disabled", "#6E6E6E")],
         )
 
