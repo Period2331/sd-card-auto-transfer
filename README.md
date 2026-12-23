@@ -11,6 +11,8 @@
 - **Windows**：[SDCardOrganizer-v1.1.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.1.0/SDCardOrganizer-v1.1.0-windows-x64.exe)
 - **macOS**：[SDCardOrganizer-v1.1.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.1.0/SDCardOrganizer-v1.1.0-macos.zip)
 
+查看 [完整更新紀錄](CHANGELOG.md) ｜ [所有版本](https://github.com/Period2331/sd-card-auto-transfer/releases)
+
 > **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
 
 ## 主要功能
