@@ -42,7 +42,7 @@ jobs:
           path: dist/SDCardOrganizer.exe
 
   build-macos:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -114,7 +114,7 @@ jobs:
             ASSETS+=("$WIN_ASSET")
           fi
           if [[ -f artifacts/macos/SDCardOrganizer-macOS.zip ]]; then
-            MAC_ASSET="release_assets/SDCardOrganizer-${TAG_NAME}-macos-arm64.zip"
+            MAC_ASSET="release_assets/SDCardOrganizer-${TAG_NAME}-macos.zip"
             cp -f artifacts/macos/SDCardOrganizer-macOS.zip "$MAC_ASSET"
             ASSETS+=("$MAC_ASSET")
           fi
