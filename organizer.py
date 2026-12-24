@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 import threading
-from collections import defaultdict
+import time
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -24,6 +25,8 @@ RAW_EXTENSIONS: frozenset[str] = frozenset({
 JPG_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg"})
 
 _COPY_CHUNK_SIZE = 1024 * 1024  # 1 MB
+_PROGRESS_REPORT_INTERVAL_SEC = 0.12
+_SPEED_WINDOW_SEC = 3.0
 
 
 def classify_media_type(file_path: Path) -> str | None:
@@ -144,6 +147,9 @@ class CopyProgress:
     failed: int
     bytes_copied: int
     total_bytes: int
+    elapsed_seconds: float = 0.0
+    speed_bps: float = 0.0
+    eta_seconds: float | None = None
 
 
 @dataclass
@@ -154,6 +160,8 @@ class CopyResult:
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
     created_folders: list[Path] = field(default_factory=list)
+    bytes_copied: int = 0
+    elapsed_seconds: float = 0.0
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -166,6 +174,31 @@ def format_bytes(num_bytes: int) -> str:
         if size < 1024.0 or unit == "TB":
             return f"{size:.1f} {unit}" if unit != "KB" else f"{size:.0f} KB"
     return f"{size:.1f} TB"
+
+
+def format_speed(bytes_per_sec: float) -> str:
+    """Format transfer speed in bytes/sec into human-readable string."""
+    rate = max(0.0, float(bytes_per_sec))
+    return f"{format_bytes(int(round(rate)))}/s"
+
+
+def format_duration(seconds: float | None) -> str:
+    """Format duration in seconds into Traditional Chinese text."""
+    if seconds is None or seconds < 0:
+        return "計算中..."
+    if seconds == 0:
+        return "0 秒"
+    if seconds < 1.0:
+        return "少於 1 秒"
+    total_sec = int(round(seconds))
+    if total_sec < 60:
+        return f"{total_sec} 秒"
+    if total_sec < 3600:
+        mins, secs = divmod(total_sec, 60)
+        return f"{mins} 分 {secs} 秒"
+    hours, rem = divmod(total_sec, 3600)
+    mins, secs = divmod(rem, 60)
+    return f"{hours} 小時 {mins} 分 {secs} 秒"
 
 
 def scan_source(
@@ -296,6 +329,7 @@ def copy_media_files(
     duplicate_policy: str = "skip_same_size",
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[CopyProgress], None] | None = None,
+    progress_interval: float = _PROGRESS_REPORT_INTERVAL_SEC,
 ) -> CopyResult:
     """Copy ``files`` into ``<target_root>/YYYY-MM-DD/`` folders without modifying originals.
 
@@ -304,9 +338,62 @@ def copy_media_files(
     result = CopyResult()
     total_files = len(files)
     total_bytes = sum(m.size for m in files)
+    start_time = time.monotonic()
+    last_report_time = start_time - progress_interval
     bytes_done = 0
+    bytes_written = 0
+    speed_window: deque[tuple[float, int]] = deque([(start_time, 0)])
     seen_created: set[Path] = set()
     type_folders = detect_type_folders(target_root)
+
+    def _emit_progress(current_index: int, current_file: str, force: bool = False) -> None:
+        nonlocal last_report_time
+        if on_progress is None:
+            return
+        now = time.monotonic()
+        if not force and (now - last_report_time) < progress_interval:
+            return
+
+        elapsed = max(0.0, now - start_time)
+        if bytes_written > speed_window[-1][1] or (now - speed_window[-1][0]) >= 0.1:
+            speed_window.append((now, bytes_written))
+        while len(speed_window) > 1 and (now - speed_window[0][0]) > _SPEED_WINDOW_SEC:
+            speed_window.popleft()
+
+        if bytes_written <= 0 or elapsed < 0.05:
+            speed_bps = 0.0
+        else:
+            win_dt = now - speed_window[0][0]
+            win_db = bytes_written - speed_window[0][1]
+            if win_dt >= 0.05 and win_db > 0:
+                speed_bps = win_db / win_dt
+            else:
+                speed_bps = bytes_written / elapsed
+
+        remaining = max(0, total_bytes - bytes_done)
+        if remaining == 0:
+            eta_seconds: float | None = 0.0
+        elif speed_bps > 0:
+            eta_seconds = remaining / speed_bps
+        else:
+            eta_seconds = None
+
+        on_progress(
+            CopyProgress(
+                current_index=current_index,
+                total_files=total_files,
+                current_file=current_file,
+                copied=result.copied,
+                skipped=result.skipped,
+                failed=result.failed,
+                bytes_copied=bytes_done,
+                total_bytes=total_bytes,
+                elapsed_seconds=elapsed,
+                speed_bps=speed_bps,
+                eta_seconds=eta_seconds,
+            )
+        )
+        last_report_time = now
 
     for idx, media in enumerate(files, start=1):
         if cancel_event and cancel_event.is_set():
@@ -316,19 +403,7 @@ def copy_media_files(
         dest_folder = resolve_target_folder(media, target_root, type_folders)
         tmp_path: Path | None = None
 
-        if on_progress is not None:
-            on_progress(
-                CopyProgress(
-                    current_index=idx,
-                    total_files=total_files,
-                    current_file=media.source_path.name,
-                    copied=result.copied,
-                    skipped=result.skipped,
-                    failed=result.failed,
-                    bytes_copied=bytes_done,
-                    total_bytes=total_bytes,
-                )
-            )
+        _emit_progress(idx, media.source_path.name, force=True)
 
         try:
             existed_before = dest_folder.exists()
@@ -341,6 +416,7 @@ def copy_media_files(
             if final_dest is None:
                 result.skipped += 1
                 bytes_done += media.size
+                _emit_progress(idx, media.source_path.name, force=False)
                 continue
 
             tmp_path = dest_folder / f".{final_dest.name}.sdorg_tmp"
@@ -355,7 +431,10 @@ def copy_media_files(
                     if not chunk:
                         break
                     dst_fp.write(chunk)
-                    bytes_done += len(chunk)
+                    chunk_len = len(chunk)
+                    bytes_done += chunk_len
+                    bytes_written += chunk_len
+                    _emit_progress(idx, media.source_path.name, force=False)
 
             if result.cancelled:
                 try:
@@ -378,18 +457,8 @@ def copy_media_files(
             result.failed += 1
             result.errors.append(f"{media.source_path.name}: {exc}")
 
-    if on_progress is not None:
-        on_progress(
-            CopyProgress(
-                current_index=total_files,
-                total_files=total_files,
-                current_file="",
-                copied=result.copied,
-                skipped=result.skipped,
-                failed=result.failed,
-                bytes_copied=bytes_done,
-                total_bytes=total_bytes,
-            )
-        )
+    result.bytes_copied = bytes_written
+    result.elapsed_seconds = max(0.0, time.monotonic() - start_time)
+    _emit_progress(total_files, "", force=True)
 
     return result

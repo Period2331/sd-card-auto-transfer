@@ -21,9 +21,12 @@ from detector import DriveInfo, DriveWatcher, enumerate_removable_drives
 from icon_gen import ensure_icon_file
 from metadata import get_shooting_date, get_shooting_datetime
 from organizer import (
+    CopyProgress,
     build_destination_preview_groups,
     copy_media_files,
     format_bytes,
+    format_duration,
+    format_speed,
     scan_source,
 )
 
@@ -296,6 +299,63 @@ class TestOrganizer(unittest.TestCase):
         self.assertEqual(format_bytes(0), "0 B")
         self.assertEqual(format_bytes(1024), "1 KB")
         self.assertEqual(format_bytes(5 * 1024 * 1024), "5.0 MB")
+
+    def test_format_speed_and_duration(self) -> None:
+        self.assertEqual(format_speed(0), "0 B/s")
+        self.assertEqual(format_speed(1024), "1 KB/s")
+        self.assertEqual(format_speed(5 * 1024 * 1024), "5.0 MB/s")
+
+        self.assertEqual(format_duration(None), "計算中...")
+        self.assertEqual(format_duration(0), "0 秒")
+        self.assertEqual(format_duration(0.4), "少於 1 秒")
+        self.assertEqual(format_duration(45), "45 秒")
+        self.assertEqual(format_duration(125), "2 分 5 秒")
+        self.assertEqual(format_duration(3665), "1 小時 1 分 5 秒")
+
+    def test_copy_progress_reports_chunks_bytes_speed_and_eta(self) -> None:
+        big_src = self.sd_root / "DCIM" / "100CANON" / "BIG_CLIP.MP4"
+        expected_size = 3 * 1024 * 1024
+        big_src.write_bytes(b"\x01" * expected_size)
+
+        scan = scan_source(self.sd_root, extensions={".mp4"})
+        target_files = [f for f in scan.files if f.source_path.name == "BIG_CLIP.MP4"]
+        self.assertEqual(len(target_files), 1)
+
+        events: list[CopyProgress] = []
+        res = copy_media_files(
+            target_files,
+            self.dest_root,
+            duplicate_policy="skip_same_size",
+            on_progress=events.append,
+            progress_interval=0.0,
+        )
+        self.assertEqual((res.copied, res.skipped, res.failed), (1, 0, 0))
+        self.assertEqual(res.bytes_copied, expected_size)
+        self.assertGreaterEqual(res.elapsed_seconds, 0.0)
+
+        # Must emit intermediate chunk updates within a single 3 MB file
+        mid_events = [e for e in events if 0 < e.bytes_copied < e.total_bytes]
+        self.assertTrue(mid_events, f"Expected mid-file progress events, got: {events}")
+
+        # Monotonically non-decreasing bytes_copied
+        bytes_seq = [e.bytes_copied for e in events]
+        self.assertEqual(bytes_seq, sorted(bytes_seq))
+        self.assertEqual(events[-1].bytes_copied, events[-1].total_bytes)
+        self.assertEqual(events[-1].current_file, "")
+
+        # Re-run skips duplicate: bytes_copied in result is 0, final progress still reaches total_bytes
+        events2: list[CopyProgress] = []
+        res2 = copy_media_files(
+            target_files,
+            self.dest_root,
+            duplicate_policy="skip_same_size",
+            on_progress=events2.append,
+            progress_interval=0.0,
+        )
+        self.assertEqual((res2.copied, res2.skipped, res2.failed), (0, 1, 0))
+        self.assertEqual(res2.bytes_copied, 0)
+        self.assertEqual(events2[-1].bytes_copied, events2[-1].total_bytes)
+        self.assertEqual(events2[-1].current_file, "")
 
     def test_raw_and_jpg_subfolders_auto_routing(self) -> None:
         cr2 = self.sd_root / "DCIM" / "100CANON" / "IMG_0002.CR2"

@@ -8,8 +8,8 @@
 
 ## 立即下載
 
-- **Windows**：[SDCardOrganizer-v1.1.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.1.0/SDCardOrganizer-v1.1.0-windows-x64.exe)
-- **macOS**：[SDCardOrganizer-v1.1.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.1.0/SDCardOrganizer-v1.1.0-macos.zip)
+- **Windows**：[SDCardOrganizer-v1.2.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.0/SDCardOrganizer-v1.2.0-windows-x64.exe)
+- **macOS**：[SDCardOrganizer-v1.2.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.0/SDCardOrganizer-v1.2.0-macos.zip)
 
 > **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
 
@@ -24,11 +24,12 @@
    - 若目標資料夾內**沒有** `RAW` / `JPG` 子資料夾，自動在日期資料夾下建立 `jpg` / `raw` 子資料夾：
      - `D:\Photos\2026-12-22\jpg\IMG_0001.JPG`
      - `D:\Photos\2026-12-22\raw\IMG_0001.CR2`
-4. **重複檔案保護**：預設略過同資料夾內檔名與大小完全相同的檔案；也可改為「一律自動重新命名」或「覆蓋既有檔案」。
-5. **跟隨系統淺色 / 深色模式**：自動偵測 Windows / macOS 系統外觀（含 Windows 深色標題列），並在系統切換深淺色時即時套用。
-6. **整頁捲動與高 DPI 支援**：視窗縮小時可透過滑鼠滾輪或右側捲軸整頁上下捲動，文字會自動換行不裁切。
-7. **內建檢查更新與一鍵原地更新**：啟動時自動檢查 GitHub Releases 是否有新版本，也可從選單點選「檢查更新...」一鍵下載覆蓋並自動重啟；全程保留原有設定與目標路徑，無需刪除重新安裝（Windows / macOS 皆支援）。
-8. **系統匣右鍵選單**（macOS 為精簡控制視窗）：
+4. **即時傳輸進度與速度監控**：依實際檔案容量平滑推進進度條（大影片檔寫入中途亦即時更新），同步顯示進度百分比、已傳輸／總容量、即時傳輸速度（MB/s）與預估剩餘時間；完成後顯示總傳輸量、耗時與平均速度。
+5. **重複檔案保護**：預設略過同資料夾內檔名與大小完全相同的檔案；也可改為「一律自動重新命名」或「覆蓋既有檔案」。
+6. **跟隨系統淺色 / 深色模式**：自動偵測 Windows / macOS 系統外觀（含 Windows 深色標題列），並在系統切換深淺色時即時套用。
+7. **整頁捲動與高 DPI 支援**：視窗縮小時可透過滑鼠滾輪或右側捲軸整頁上下捲動，文字會自動換行不裁切。
+8. **內建檢查更新與一鍵原地更新**：啟動時自動檢查 GitHub Releases 是否有新版本，也可從選單點選「檢查更新...」一鍵下載覆蓋並自動重啟；全程保留原有設定與目標路徑，無需刪除重新安裝（Windows / macOS 皆支援）。
+9. **系統匣右鍵選單**（macOS 為精簡控制視窗）：
    - 手動掃描資料夾 / 裝置...
    - 開啟上次目標資料夾
    - 暫停 / 恢復自動偵測

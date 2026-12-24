@@ -28,6 +28,8 @@ from organizer import (
     build_destination_preview_groups,
     copy_media_files,
     format_bytes,
+    format_duration,
+    format_speed,
     resolve_target_folder,
     scan_source,
 )
@@ -197,6 +199,9 @@ class ImportDialog(tk.Toplevel):
         self._cancel_event = threading.Event()
         self._worker: threading.Thread | None = None
         self._destroyed = False
+        self._progress_lock = threading.Lock()
+        self._pending_progress: CopyProgress | None = None
+        self._progress_scheduled = False
 
         display_name = f"{source_path} ({source_label})" if source_label else str(source_path)
         self.title(f"SD 卡檔案分類匯入 - {display_name}")
@@ -210,6 +215,7 @@ class ImportDialog(tk.Toplevel):
         self.target_var = tk.StringVar(value=config.default_target_dir)
         self.remember_var = tk.BooleanVar(value=config.remember_last_target)
         self.status_var = tk.StringVar(value="正在掃描檔案與拍攝日期...")
+        self.transfer_detail_var = tk.StringVar(value="")
         self.summary_var = tk.StringVar(value="")
         self.preview_var = tk.StringVar(value="")
 
@@ -265,6 +271,12 @@ class ImportDialog(tk.Toplevel):
         self.status_label.pack(anchor="w")
         self.progress = ttk.Progressbar(status_frame, mode="indeterminate")
         self.progress.pack(fill="x", pady=(6, 0))
+        self.transfer_detail_label = ttk.Label(
+            status_frame,
+            textvariable=self.transfer_detail_var,
+            style="Muted.TLabel",
+            justify="left",
+        )
 
         # Preview table
         table_group = ttk.LabelFrame(container, text="將建立的日期資料夾預覽（年-月-日）", padding=8)
@@ -331,7 +343,13 @@ class ImportDialog(tk.Toplevel):
 
         def _update_wraplength(event: tk.Event) -> None:
             wrap = max(240, event.width - 40)
-            for lbl in (self.mode_label, self.status_label, self.summary_label, self.preview_label):
+            for lbl in (
+                self.mode_label,
+                self.status_label,
+                self.transfer_detail_label,
+                self.summary_label,
+                self.preview_label,
+            ):
                 lbl.configure(wraplength=wrap)
 
         container.bind("<Configure>", _update_wraplength, add="+")
@@ -526,25 +544,27 @@ class ImportDialog(tk.Toplevel):
         self.secondary_btn.configure(text="取消匯入")
 
         total_files = len(self._scan_result.files)
-        self.progress.configure(mode="determinate", maximum=max(1, total_files), value=0)
+        total_bytes = self._scan_result.total_bytes
+        self.progress.configure(mode="determinate", maximum=1000.0, value=0.0)
+        if not self.transfer_detail_label.winfo_manager():
+            self.transfer_detail_label.pack(anchor="w", pady=(4, 0))
         self.status_var.set(f"正在準備複製 {total_files} 個檔案...")
+        self.transfer_detail_var.set(
+            f"進度：0.0% ｜ 0 B / {format_bytes(total_bytes)} ｜ 速度：計算中... ｜ 剩餘時間計算中..."
+        )
 
         files_to_copy = list(self._scan_result.files)
         policy = self.config_obj.duplicate_policy
 
         def _on_progress(prog: CopyProgress) -> None:
-            def _update() -> None:
-                if self._destroyed or self._phase != "copying":
-                    return
-                if prog.current_file:
-                    self.status_var.set(
-                        f"正在複製 ({prog.current_index}/{prog.total_files})：{prog.current_file}"
-                    )
-                    self.progress.configure(value=max(0, prog.current_index - 1))
-                else:
-                    self.progress.configure(value=prog.total_files)
-
-            self._safe_after(_update)
+            should_schedule = False
+            with self._progress_lock:
+                self._pending_progress = prog
+                if not self._progress_scheduled:
+                    self._progress_scheduled = True
+                    should_schedule = True
+            if should_schedule:
+                self._safe_after(self._flush_progress)
 
         def _worker() -> None:
             result = copy_media_files(
@@ -559,26 +579,85 @@ class ImportDialog(tk.Toplevel):
         self._worker = threading.Thread(target=_worker, name="SDCopyWorker", daemon=True)
         self._worker.start()
 
+    def _flush_progress(self) -> None:
+        with self._progress_lock:
+            prog = self._pending_progress
+            self._pending_progress = None
+            self._progress_scheduled = False
+        if prog is None or self._destroyed or self._phase != "copying":
+            return
+
+        if prog.total_bytes > 0:
+            ratio = min(1.0, max(0.0, prog.bytes_copied / prog.total_bytes))
+        else:
+            ratio = min(
+                1.0,
+                max(0.0, (prog.copied + prog.skipped + prog.failed) / max(1, prog.total_files)),
+            )
+
+        self.progress.configure(value=ratio * 1000.0)
+        if prog.current_file:
+            self.status_var.set(
+                f"正在複製 ({prog.current_index}/{prog.total_files})：{prog.current_file}"
+            )
+
+        pct_str = f"{ratio * 100.0:.1f}%"
+        shown_bytes = min(prog.bytes_copied, prog.total_bytes) if prog.total_bytes > 0 else prog.bytes_copied
+        bytes_str = f"{format_bytes(shown_bytes)} / {format_bytes(prog.total_bytes)}"
+        speed_str = format_speed(prog.speed_bps) if prog.speed_bps > 0 else "計算中..."
+        eta_str = (
+            f"剩餘約 {format_duration(prog.eta_seconds)}"
+            if prog.eta_seconds is not None
+            else "剩餘時間計算中..."
+        )
+        self.transfer_detail_var.set(
+            f"進度：{pct_str} ｜ {bytes_str} ｜ 速度：{speed_str} ｜ {eta_str}"
+        )
+
     def _on_copy_finished(self, result: CopyResult) -> None:
         if self._destroyed:
             return
         self._phase = "done"
-        self.progress.configure(value=self.progress["maximum"])
+        if not result.cancelled:
+            self.progress.configure(value=1000.0)
 
         if result.cancelled:
             self.status_var.set(
                 f"已取消匯入。已完成複製 {result.copied} 個、略過 {result.skipped} 個、失敗 {result.failed} 個。"
+            )
+            self.transfer_detail_var.set(
+                f"已傳輸：{format_bytes(result.bytes_copied)} ｜ 耗時：{format_duration(result.elapsed_seconds)}"
             )
             self.status_label.configure(style="Warn.TLabel")
         elif result.failed > 0:
             self.status_var.set(
                 f"匯入完成（部分失敗）：已複製 {result.copied} 個、略過重複 {result.skipped} 個、失敗 {result.failed} 個。"
             )
+            if result.copied > 0:
+                avg_speed = result.bytes_copied / result.elapsed_seconds if result.elapsed_seconds > 0 else 0.0
+                self.transfer_detail_var.set(
+                    f"完成 100% ｜ 傳輸：{format_bytes(result.bytes_copied)} ｜ "
+                    f"耗時：{format_duration(result.elapsed_seconds)} ｜ 平均：{format_speed(avg_speed)}"
+                )
+            else:
+                self.transfer_detail_var.set(
+                    f"完成 100% ｜ 耗時：{format_duration(result.elapsed_seconds)}（無需複製新檔案）"
+                )
             self.status_label.configure(style="Warn.TLabel")
         else:
             self.status_var.set(
                 f"匯入完成！已複製 {result.copied} 個、略過重複 {result.skipped} 個、失敗 0 個。"
             )
+            if result.copied > 0:
+                avg_speed = result.bytes_copied / result.elapsed_seconds if result.elapsed_seconds > 0 else 0.0
+                self.transfer_detail_var.set(
+                    f"完成 100% ｜ 傳輸：{format_bytes(result.bytes_copied)} ｜ "
+                    f"耗時：{format_duration(result.elapsed_seconds)} ｜ 平均：{format_speed(avg_speed)}"
+                )
+            else:
+                self.transfer_detail_var.set(
+                    f"完成 100% ｜ 耗時：{format_duration(result.elapsed_seconds)}（無需複製新檔案）"
+                )
             self.status_label.configure(style="Success.TLabel")
 
         if result.errors:
