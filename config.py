@@ -46,8 +46,17 @@ DEFAULT_EXTENSIONS: list[str] = [
 ]
 
 VALID_DUPLICATE_POLICIES: tuple[str, ...] = ("skip_same_size", "rename", "overwrite")
+VALID_DATE_FORMATS: tuple[str, ...] = (
+    "YYYY-MM-DD",
+    "YYYY.MM.DD",
+    "YYYY.M.D",
+    "YYYY-M-D",
+    "YYYYMMDD",
+    "YYYY_MM_DD",
+    "YYYY_M_D",
+)
 
-APP_VERSION = "v1.3.0"
+APP_VERSION = "v1.4.0"
 GITHUB_REPO = "Period2331/sd-card-auto-transfer"
 
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -118,6 +127,7 @@ class AppConfig:
     poll_interval_sec: float = 1.5
     remember_last_target: bool = True
     auto_check_updates: bool = True
+    date_folder_format: str = "YYYY-MM-DD"
 
     def normalized_extensions_set(self) -> set[str]:
         return set(normalize_extensions(self.extensions))
@@ -168,6 +178,9 @@ def load_config(path: Path | None = None) -> tuple[AppConfig, bool]:
 
     remember_last_target = bool(raw_data.get("remember_last_target", True))
     auto_check_updates = bool(raw_data.get("auto_check_updates", True))
+    date_folder_format = str(raw_data.get("date_folder_format", "YYYY-MM-DD"))
+    if date_folder_format not in VALID_DATE_FORMATS:
+        date_folder_format = "YYYY-MM-DD"
 
     cfg = AppConfig(
         default_target_dir=default_target_dir,
@@ -177,6 +190,7 @@ def load_config(path: Path | None = None) -> tuple[AppConfig, bool]:
         poll_interval_sec=poll_interval_sec,
         remember_last_target=remember_last_target,
         auto_check_updates=auto_check_updates,
+        date_folder_format=date_folder_format,
     )
     return cfg, False
 
@@ -189,6 +203,8 @@ def save_config(cfg: AppConfig, path: Path | None = None) -> None:
     payload["extensions"] = normalize_extensions(cfg.extensions) or list(DEFAULT_EXTENSIONS)
     if payload["duplicate_policy"] not in VALID_DUPLICATE_POLICIES:
         payload["duplicate_policy"] = "skip_same_size"
+    if payload.get("date_folder_format") not in VALID_DATE_FORMATS:
+        payload["date_folder_format"] = "YYYY-MM-DD"
     tmp_path = cfg_path.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(cfg_path)

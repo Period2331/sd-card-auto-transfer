@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from config import VALID_DATE_FORMATS
 from metadata import get_shooting_datetime
 
 IGNORED_DIR_NAMES: set[str] = {
@@ -65,16 +66,67 @@ def apply_date_suffix(date_str: str, suffix: str) -> str:
     return f"{date_str}_{raw}"
 
 
+def format_date_str(iso_date: str, date_format: str = "YYYY-MM-DD") -> str:
+    """Format an ISO ``YYYY-MM-DD`` date string into the configured folder format."""
+    parts = (iso_date or "").split("-")
+    if len(parts) != 3:
+        return iso_date
+    try:
+        y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return iso_date
+
+    if date_format == "YYYY-MM-DD":
+        return f"{y:04d}-{m:02d}-{d:02d}"
+    if date_format == "YYYY.MM.DD":
+        return f"{y:04d}.{m:02d}.{d:02d}"
+    if date_format == "YYYY.M.D":
+        return f"{y:04d}.{m}.{d}"
+    if date_format == "YYYY-M-D":
+        return f"{y:04d}-{m}-{d}"
+    if date_format == "YYYYMMDD":
+        return f"{y:04d}{m:02d}{d:02d}"
+    if date_format == "YYYY_MM_DD":
+        return f"{y:04d}_{m:02d}_{d:02d}"
+    if date_format == "YYYY_M_D":
+        return f"{y:04d}_{m}_{d}"
+    return iso_date
+
+
+def detect_date_format_from_input(
+    raw_name: str,
+    iso_date: str,
+    current_format: str = "YYYY-MM-DD",
+) -> str | None:
+    """Detect a supported date format prefix typed by the user (e.g. ``2026.1.3(活動)``)."""
+    text = (raw_name or "").strip()
+    if not text:
+        return None
+    matches: list[tuple[int, str]] = []
+    for fmt in VALID_DATE_FORMATS:
+        prefix = format_date_str(iso_date, fmt)
+        if text.startswith(prefix) and (len(text) == len(prefix) or not text[len(prefix)].isdigit()):
+            matches.append((len(prefix), fmt))
+    if not matches:
+        return None
+    max_len = max(length for length, _ in matches)
+    best = [fmt for length, fmt in matches if length == max_len]
+    if current_format in best:
+        return current_format
+    return best[0]
+
+
 def resolve_folder_name(
     date_str: str,
     folder_name_map: dict[str, str] | None = None,
+    date_format: str = "YYYY-MM-DD",
 ) -> str:
     """Return the effective folder name for ``date_str`` given optional overrides."""
     if folder_name_map:
         custom = (folder_name_map.get(date_str) or "").strip()
         if custom:
             return custom
-    return date_str
+    return format_date_str(date_str, date_format)
 
 
 def classify_media_type(file_path: Path) -> str | None:
@@ -114,6 +166,7 @@ def resolve_target_folder(
     target_root: Path,
     type_folders: dict[str, Path] | None = None,
     folder_name_map: dict[str, str] | None = None,
+    date_format: str = "YYYY-MM-DD",
 ) -> Path:
     """Return destination folder for ``media``.
 
@@ -124,7 +177,7 @@ def resolve_target_folder(
     - Other formats (videos, PNG, HEIC, etc.) go directly into ``<folder_name>``.
     """
     folders = detect_type_folders(target_root) if type_folders is None else type_folders
-    folder_name = resolve_folder_name(media.date_str, folder_name_map)
+    folder_name = resolve_folder_name(media.date_str, folder_name_map, date_format=date_format)
     media_type = classify_media_type(media.source_path)
     if media_type in ("RAW", "JPG"):
         if media_type in folders:
@@ -137,6 +190,7 @@ def build_destination_preview_groups(
     files: list[MediaFile],
     target_root: Path | None,
     folder_name_map: dict[str, str] | None = None,
+    date_format: str = "YYYY-MM-DD",
 ) -> tuple[list[tuple[str, int, int]], dict[str, Path]]:
     """Group ``files`` by their actual destination folder labels for UI preview.
 
@@ -145,23 +199,30 @@ def build_destination_preview_groups(
     type_folders = detect_type_folders(target_root) if target_root is not None else {}
     grouped_counts: dict[str, int] = defaultdict(int)
     grouped_bytes: dict[str, int] = defaultdict(int)
+    grouped_sort_keys: dict[str, tuple[str, str, str]] = {}
 
     for media in files:
-        folder_name = resolve_folder_name(media.date_str, folder_name_map)
+        folder_name = resolve_folder_name(media.date_str, folder_name_map, date_format=date_format)
         media_type = classify_media_type(media.source_path)
+        type_prefix = ""
         if media_type in ("RAW", "JPG"):
             if media_type in type_folders:
-                label = str(Path(type_folders[media_type].name) / folder_name)
+                type_prefix = type_folders[media_type].name
+                label = str(Path(type_prefix) / folder_name)
             else:
                 label = str(Path(folder_name) / media_type.lower())
         else:
             label = folder_name
         grouped_counts[label] += 1
         grouped_bytes[label] += media.size
+        candidate_key = (type_prefix, media.date_str, label)
+        prev_key = grouped_sort_keys.get(label)
+        if prev_key is None or candidate_key < prev_key:
+            grouped_sort_keys[label] = candidate_key
 
     rows = [
         (label, grouped_counts[label], grouped_bytes[label])
-        for label in sorted(grouped_counts.keys())
+        for label in sorted(grouped_counts.keys(), key=lambda lbl: grouped_sort_keys[lbl])
     ]
     return rows, type_folders
 
@@ -383,6 +444,7 @@ def copy_media_files(
     on_progress: Callable[[CopyProgress], None] | None = None,
     progress_interval: float = _PROGRESS_REPORT_INTERVAL_SEC,
     folder_name_map: dict[str, str] | None = None,
+    date_format: str = "YYYY-MM-DD",
 ) -> CopyResult:
     """Copy ``files`` into ``<target_root>/YYYY-MM-DD/`` folders without modifying originals.
 
@@ -458,6 +520,7 @@ def copy_media_files(
             target_root,
             type_folders,
             folder_name_map=folder_name_map,
+            date_format=date_format,
         )
         tmp_path: Path | None = None
 

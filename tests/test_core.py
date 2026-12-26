@@ -22,10 +22,13 @@ from icon_gen import ensure_icon_file
 from metadata import get_shooting_date, get_shooting_datetime
 from organizer import (
     CopyProgress,
+    MediaFile,
     apply_date_suffix,
     build_destination_preview_groups,
     copy_media_files,
+    detect_date_format_from_input,
     format_bytes,
+    format_date_str,
     format_duration,
     format_speed,
     scan_source,
@@ -470,6 +473,41 @@ class TestOrganizer(unittest.TestCase):
         self.assertTrue((dest2 / "RAW" / "客戶專案" / "IMG_0002.CR2").exists())
         self.assertTrue((dest2 / "客戶專案" / "C0001.MP4").exists())
 
+    def test_date_folder_formats_detection_and_copy(self) -> None:
+        self.assertEqual(format_date_str("2026-01-03", "YYYY-MM-DD"), "2026-01-03")
+        self.assertEqual(format_date_str("2026-01-03", "YYYY.MM.DD"), "2026.01.03")
+        self.assertEqual(format_date_str("2026-01-03", "YYYY.M.D"), "2026.1.3")
+        self.assertEqual(format_date_str("2026-01-03", "YYYY-M-D"), "2026-1-3")
+        self.assertEqual(format_date_str("2026-01-03", "YYYYMMDD"), "20260103")
+        self.assertEqual(format_date_str("2026-01-03", "YYYY_MM_DD"), "2026_01_03")
+        self.assertEqual(format_date_str("2026-01-03", "YYYY_M_D"), "2026_1_3")
+
+        self.assertEqual(detect_date_format_from_input("2026.1.3(活動)", "2026-01-03"), "YYYY.M.D")
+        self.assertEqual(detect_date_format_from_input("2026.01.03", "2026-01-03"), "YYYY.MM.DD")
+        self.assertEqual(detect_date_format_from_input("20260103_trip", "2026-01-03"), "YYYYMMDD")
+        self.assertIsNone(detect_date_format_from_input("婚禮紀錄", "2026-01-03"))
+
+        # Verify copy_media_files uses date_format cleanly
+        scan = scan_source(self.sd_root, extensions={".jpg"})
+        res = copy_media_files(
+            scan.files,
+            self.dest_root,
+            duplicate_policy="skip_same_size",
+            date_format="YYYY.M.D",
+        )
+        self.assertEqual((res.copied, res.skipped, res.failed), (2, 0, 0))
+        self.assertTrue((self.dest_root / "2025.8.15" / "jpg" / "IMG_0001.JPG").exists())
+        self.assertTrue((self.dest_root / "2026.12.22" / "jpg" / "IMG_0002.JPG").exists())
+
+        # Verify chronological sorting for unpadded YYYY.M.D (2026.1.3 before 2026.1.12)
+        f_jan12 = MediaFile(self.jpg1, 100, "2026-01-12", "exif")
+        f_jan3 = MediaFile(self.jpg2, 100, "2026-01-03", "exif")
+        rows, _ = build_destination_preview_groups([f_jan12, f_jan3], self.dest_root, date_format="YYYY.M.D")
+        self.assertEqual(
+            [r[0] for r in rows],
+            [str(Path("2026.1.3") / "jpg"), str(Path("2026.1.12") / "jpg")],
+        )
+
 
 class TestDetector(unittest.TestCase):
     def test_drive_watcher_lifecycle(self) -> None:
@@ -534,6 +572,7 @@ class TestConfigIconAndWin32(unittest.TestCase):
             cfg.default_target_dir = r"D:\MyPhotos"
             cfg.require_dcim = False
             cfg.duplicate_policy = "rename"
+            cfg.date_folder_format = "YYYY.M.D"
             cfg.extensions = [".JPG", "cr3", ".mp4"]
             save_config(cfg, cfg_path)
 
@@ -542,6 +581,7 @@ class TestConfigIconAndWin32(unittest.TestCase):
             self.assertEqual(loaded.default_target_dir, r"D:\MyPhotos")
             self.assertFalse(loaded.require_dcim)
             self.assertEqual(loaded.duplicate_policy, "rename")
+            self.assertEqual(loaded.date_folder_format, "YYYY.M.D")
             self.assertEqual(loaded.extensions, [".jpg", ".cr3", ".mp4"])
 
     def test_icon_gen_valid_ico(self) -> None:

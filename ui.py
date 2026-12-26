@@ -15,6 +15,7 @@ from typing import Callable
 from config import (
     APP_VERSION,
     DEFAULT_EXTENSIONS,
+    VALID_DATE_FORMATS,
     AppConfig,
     is_autostart_enabled,
     normalize_extensions,
@@ -30,7 +31,9 @@ from organizer import (
     build_destination_preview_groups,
     classify_media_type,
     copy_media_files,
+    detect_date_format_from_input,
     format_bytes,
+    format_date_str,
     format_duration,
     format_speed,
     resolve_folder_name,
@@ -62,6 +65,17 @@ DUPLICATE_POLICY_LABELS: dict[str, str] = {
     "overwrite": "覆蓋既有檔案",
 }
 LABEL_TO_POLICY: dict[str, str] = {v: k for k, v in DUPLICATE_POLICY_LABELS.items()}
+
+DATE_FORMAT_LABELS: dict[str, str] = {
+    "YYYY-MM-DD": "YYYY-MM-DD（例：2026-01-03）",
+    "YYYY.MM.DD": "YYYY.MM.DD（例：2026.01.03）",
+    "YYYY.M.D": "YYYY.M.D（例：2026.1.3）",
+    "YYYY-M-D": "YYYY-M-D（例：2026-1-3）",
+    "YYYYMMDD": "YYYYMMDD（例：20260103）",
+    "YYYY_MM_DD": "YYYY_MM_DD（例：2026_01_03）",
+    "YYYY_M_D": "YYYY_M_D（例：2026_1_3）",
+}
+LABEL_TO_DATE_FORMAT: dict[str, str] = {v: k for k, v in DATE_FORMAT_LABELS.items()}
 
 
 def configure_ttk_styles(root: tk.Misc, dark: bool | None = None) -> ThemePalette:
@@ -309,7 +323,14 @@ class ImportDialog(tk.Toplevel):
         self.transfer_detail_var = tk.StringVar(value="")
         self.summary_var = tk.StringVar(value="")
         self.preview_var = tk.StringVar(value="")
+        self._active_date_format = (
+            config.date_folder_format
+            if config.date_folder_format in VALID_DATE_FORMATS
+            else "YYYY-MM-DD"
+        )
         self.folder_name_var = tk.StringVar(value="")
+        self.date_format_var = tk.StringVar(value=DATE_FORMAT_LABELS[self._active_date_format])
+        self.save_date_format_var = tk.BooleanVar(value=False)
         self.multi_name_mode_var = tk.StringVar(value="各日期後方加上")
         self.folder_hint_var = tk.StringVar(
             value="預設為拍攝日期，可直接修改名稱或在後方加上備註"
@@ -319,6 +340,7 @@ class ImportDialog(tk.Toplevel):
         self.apply_theme(self._palette)
         self.scroll_frame.bind_mousewheel(self)
         self.target_var.trace_add("write", lambda *_: self._refresh_confirm_state())
+        self.date_format_var.trace_add("write", lambda *_: self._on_date_format_changed())
         self.folder_name_var.trace_add("write", lambda *_: self._on_folder_name_changed())
         self.multi_name_mode_var.trace_add("write", lambda *_: self._on_folder_name_changed())
         self.protocol("WM_DELETE_WINDOW", self._on_close_requested)
@@ -403,6 +425,24 @@ class ImportDialog(tk.Toplevel):
         # Custom folder naming (optional; defaults to shooting date YYYY-MM-DD)
         name_group = ttk.LabelFrame(container, text="自訂資料夾名稱（預設為拍攝日期）", padding=8)
         name_group.pack(fill="x", pady=(0, 10))
+
+        fmt_row = ttk.Frame(name_group)
+        fmt_row.pack(fill="x", pady=(0, 6))
+        ttk.Label(fmt_row, text="日期格式：").pack(side="left", padx=(0, 6))
+        self.date_format_combo = ttk.Combobox(
+            fmt_row,
+            textvariable=self.date_format_var,
+            values=list(DATE_FORMAT_LABELS.values()),
+            state="readonly",
+            width=26,
+        )
+        self.date_format_combo.pack(side="left", padx=(0, 10))
+        self.save_date_format_chk = ttk.Checkbutton(
+            fmt_row,
+            text="將此格式設為下次預設",
+            variable=self.save_date_format_var,
+        )
+        self.save_date_format_chk.pack(side="left")
 
         self._name_row = ttk.Frame(name_group)
         self._name_row.pack(fill="x")
@@ -555,7 +595,9 @@ class ImportDialog(tk.Toplevel):
             if len(result.groups) == 1:
                 if self.multi_name_mode_combo.winfo_manager():
                     self.multi_name_mode_combo.pack_forget()
-                self.folder_name_var.set(result.groups[0].date_str)
+                self.folder_name_var.set(
+                    format_date_str(result.groups[0].date_str, self._active_date_format)
+                )
             else:
                 if not self.multi_name_mode_combo.winfo_manager():
                     self.multi_name_mode_combo.pack(
@@ -567,9 +609,46 @@ class ImportDialog(tk.Toplevel):
             self._suppress_name_trace = False
         self._refresh_confirm_state()
 
+    def _on_date_format_changed(self) -> None:
+        if self._suppress_name_trace or self._phase != "confirm":
+            return
+        old_fmt = self._active_date_format
+        new_fmt = LABEL_TO_DATE_FORMAT.get(self.date_format_var.get(), "YYYY-MM-DD")
+        if new_fmt == old_fmt:
+            return
+        self._active_date_format = new_fmt
+
+        if self._scan_result and len(self._scan_result.groups) == 1:
+            iso = self._scan_result.groups[0].date_str
+            old_prefix = format_date_str(iso, old_fmt)
+            new_prefix = format_date_str(iso, new_fmt)
+            cur = self.folder_name_var.get()
+            if cur.startswith(old_prefix) and (
+                len(cur) == len(old_prefix) or not cur[len(old_prefix)].isdigit()
+            ):
+                self._suppress_name_trace = True
+                try:
+                    self.folder_name_var.set(new_prefix + cur[len(old_prefix):])
+                finally:
+                    self._suppress_name_trace = False
+        self._refresh_confirm_state()
+
     def _on_folder_name_changed(self) -> None:
         if self._suppress_name_trace or self._phase != "confirm":
             return
+        if self._scan_result and len(self._scan_result.groups) == 1:
+            detected = detect_date_format_from_input(
+                self.folder_name_var.get(),
+                self._scan_result.groups[0].date_str,
+                current_format=self._active_date_format,
+            )
+            if detected and detected != self._active_date_format:
+                self._suppress_name_trace = True
+                try:
+                    self._active_date_format = detected
+                    self.date_format_var.set(DATE_FORMAT_LABELS[detected])
+                finally:
+                    self._suppress_name_trace = False
         self._refresh_confirm_state()
 
     def _reset_folder_names(self) -> None:
@@ -579,7 +658,9 @@ class ImportDialog(tk.Toplevel):
         self._suppress_name_trace = True
         try:
             if len(self._scan_result.groups) == 1:
-                self.folder_name_var.set(self._scan_result.groups[0].date_str)
+                self.folder_name_var.set(
+                    format_date_str(self._scan_result.groups[0].date_str, self._active_date_format)
+                )
             else:
                 self.multi_name_mode_var.set("各日期後方加上")
                 self.folder_name_var.set("")
@@ -593,15 +674,17 @@ class ImportDialog(tk.Toplevel):
             return {}, None
 
         groups = self._scan_result.groups
+        fmt = self._active_date_format
         if len(groups) == 1:
             date_str = groups[0].date_str
+            default_name = format_date_str(date_str, fmt)
             raw = self.folder_name_var.get()
             if not raw.strip():
                 return {}, None
             cleaned, err = validate_folder_name(raw)
             if err:
                 return {}, err
-            return ({date_str: cleaned} if cleaned != date_str else {}), None
+            return ({date_str: cleaned} if cleaned != default_name else {}), None
 
         mapping: dict[str, str] = {}
         mode = self.multi_name_mode_var.get()
@@ -614,7 +697,8 @@ class ImportDialog(tk.Toplevel):
                 mapping[g.date_str] = cleaned
         elif raw.strip():
             for g in groups:
-                candidate = apply_date_suffix(g.date_str, raw)
+                base = format_date_str(g.date_str, fmt)
+                candidate = apply_date_suffix(base, raw)
                 cleaned, err = validate_folder_name(candidate)
                 if err:
                     return {}, err
@@ -624,7 +708,7 @@ class ImportDialog(tk.Toplevel):
             cleaned, err = validate_folder_name(override)
             if err:
                 return {}, err
-            if cleaned and cleaned != date_str:
+            if cleaned and cleaned != format_date_str(date_str, fmt):
                 mapping[date_str] = cleaned
 
         return mapping, None
@@ -639,12 +723,14 @@ class ImportDialog(tk.Toplevel):
         if len(dates) != 1:
             return
         date_str = dates[0]
+        fmt = self._active_date_format
+        default_name = format_date_str(date_str, fmt)
         current_map, _ = self._build_folder_name_map()
-        current_name = resolve_folder_name(date_str, current_map)
+        current_name = resolve_folder_name(date_str, current_map, date_format=fmt)
 
         dlg = _RenameFolderDialog(
             self,
-            date_str=date_str,
+            date_str=default_name,
             current_name=current_name,
             palette=self._palette,
         )
@@ -655,11 +741,11 @@ class ImportDialog(tk.Toplevel):
         if len(self._scan_result.groups) == 1:
             self._suppress_name_trace = True
             try:
-                self.folder_name_var.set(dlg.result or date_str)
+                self.folder_name_var.set(dlg.result or default_name)
             finally:
                 self._suppress_name_trace = False
         else:
-            if not dlg.result or dlg.result == date_str:
+            if not dlg.result or dlg.result == default_name:
                 self._custom_date_names.pop(date_str, None)
             else:
                 self._custom_date_names[date_str] = dlg.result
@@ -686,6 +772,7 @@ class ImportDialog(tk.Toplevel):
 
         folder_map, name_err = self._build_folder_name_map()
         self._folder_name_error = name_err
+        sample_fmt = format_date_str("2026-01-03", self._active_date_format)
 
         if name_err:
             self.folder_hint_var.set(f"名稱無效：{name_err}")
@@ -697,23 +784,28 @@ class ImportDialog(tk.Toplevel):
                 )
             else:
                 self.folder_hint_var.set(
-                    "輸入後會加在每個日期後方（例如「東京」→ YYYY-MM-DD_東京）；也可雙擊上方清單單獨改名"
+                    f"輸入後會加在每個日期後方（例如「(活動)」→ {sample_fmt}(活動)、「東京」→ {sample_fmt}_東京）；也可雙擊上方清單單獨改名"
                 )
             self.folder_hint_label.configure(style="Muted.TLabel")
         else:
             self.folder_hint_var.set(
-                "可直接改名或在日期後方加上備註；清空則保留原拍攝日期"
+                "可直接改名或在日期後方加上備註；清空則保留目前格式的拍攝日期"
             )
             self.folder_hint_label.configure(style="Muted.TLabel")
 
         self._tree_item_dates.clear()
         if has_files and self._scan_result is not None:
             preview_rows, type_folders = build_destination_preview_groups(
-                self._scan_result.files, target_path, folder_name_map=folder_map
+                self._scan_result.files,
+                target_path,
+                folder_name_map=folder_map,
+                date_format=self._active_date_format,
             )
             label_to_dates: dict[str, set[str]] = {}
             for media in self._scan_result.files:
-                fname = resolve_folder_name(media.date_str, folder_map)
+                fname = resolve_folder_name(
+                    media.date_str, folder_map, date_format=self._active_date_format
+                )
                 mtype = classify_media_type(media.source_path)
                 if mtype in ("RAW", "JPG"):
                     if mtype in type_folders:
@@ -750,7 +842,11 @@ class ImportDialog(tk.Toplevel):
                 sample_file = self._scan_result.files[0]
                 sample_dest = (
                     resolve_target_folder(
-                        sample_file, target_path, type_folders, folder_name_map=folder_map
+                        sample_file,
+                        target_path,
+                        type_folders,
+                        folder_name_map=folder_map,
+                        date_format=self._active_date_format,
                     )
                     / sample_file.source_path.name
                 )
@@ -758,7 +854,7 @@ class ImportDialog(tk.Toplevel):
             else:
                 self.preview_var.set("請先選擇或輸入目標資料夾路徑")
         elif target_path is not None:
-            self.preview_var.set(f"將建立於：{target_path / 'YYYY-MM-DD'}")
+            self.preview_var.set(f"將建立於：{target_path / self._active_date_format}")
         else:
             self.preview_var.set("請先選擇或輸入目標資料夾路徑")
 
@@ -808,10 +904,12 @@ class ImportDialog(tk.Toplevel):
             messagebox.showwarning("資料夾名稱無效", name_err, parent=self)
             return
 
-        # Save remembered target location
+        # Save remembered target location & default date folder format
         self.config_obj.remember_last_target = bool(self.remember_var.get())
         if self.config_obj.remember_last_target:
             self.config_obj.default_target_dir = str(target_root)
+        if bool(self.save_date_format_var.get()):
+            self.config_obj.date_folder_format = self._active_date_format
         try:
             save_config(self.config_obj)
             if self._on_config_updated:
@@ -823,6 +921,8 @@ class ImportDialog(tk.Toplevel):
         self._phase = "copying"
         self._cancel_event.clear()
 
+        self.date_format_combo.configure(state="disabled")
+        self.save_date_format_chk.configure(state="disabled")
         self.folder_name_entry.configure(state="disabled")
         self.reset_folder_name_btn.configure(state="disabled")
         self.multi_name_mode_combo.configure(state="disabled")
@@ -863,6 +963,7 @@ class ImportDialog(tk.Toplevel):
                 cancel_event=self._cancel_event,
                 on_progress=_on_progress,
                 folder_name_map=folder_map,
+                date_format=self._active_date_format,
             )
             self._safe_after(lambda r=result: self._on_copy_finished(r))
 
@@ -1032,6 +1133,10 @@ class SettingsDialog(tk.Toplevel):
             config.duplicate_policy, DUPLICATE_POLICY_LABELS["skip_same_size"]
         )
         self.policy_var = tk.StringVar(value=policy_label)
+        date_fmt_label = DATE_FORMAT_LABELS.get(
+            config.date_folder_format, DATE_FORMAT_LABELS["YYYY-MM-DD"]
+        )
+        self.date_format_var = tk.StringVar(value=date_fmt_label)
         self.exts_var = tk.StringVar(value=", ".join(config.extensions))
 
         self._build_ui()
@@ -1078,6 +1183,15 @@ class SettingsDialog(tk.Toplevel):
             text="啟動時自動檢查更新",
             variable=self.auto_update_var,
         ).pack(anchor="w", pady=(0, 14))
+
+        ttk.Label(container, text="預設日期資料夾格式：", style="Bold.TLabel").pack(anchor="w")
+        date_fmt_combo = ttk.Combobox(
+            container,
+            textvariable=self.date_format_var,
+            values=list(DATE_FORMAT_LABELS.values()),
+            state="readonly",
+        )
+        date_fmt_combo.pack(fill="x", pady=(6, 14))
 
         ttk.Label(container, text="重複檔案處理方式：", style="Bold.TLabel").pack(anchor="w")
         combo = ttk.Combobox(
@@ -1136,6 +1250,9 @@ class SettingsDialog(tk.Toplevel):
         self.config_obj.auto_check_updates = bool(self.auto_update_var.get())
         self.config_obj.duplicate_policy = LABEL_TO_POLICY.get(
             self.policy_var.get(), "skip_same_size"
+        )
+        self.config_obj.date_folder_format = LABEL_TO_DATE_FORMAT.get(
+            self.date_format_var.get(), "YYYY-MM-DD"
         )
         self.config_obj.extensions = exts
 

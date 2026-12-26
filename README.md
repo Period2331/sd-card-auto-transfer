@@ -8,8 +8,8 @@
 
 ## 立即下載
 
-- **Windows**：[SDCardOrganizer-v1.3.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.3.0/SDCardOrganizer-v1.3.0-windows-x64.exe)
-- **macOS**：[SDCardOrganizer-v1.3.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.3.0/SDCardOrganizer-v1.3.0-macos.zip)
+- **Windows**：[SDCardOrganizer-v1.4.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.4.0/SDCardOrganizer-v1.4.0-windows-x64.exe)
+- **macOS**：[SDCardOrganizer-v1.4.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.4.0/SDCardOrganizer-v1.4.0-macos.zip)
 
 > **macOS 首次開啟方式**（未經 Apple Developer 簽章，新版 macOS 已取消右鍵「打開」）：
 > 1. **系統設定（不需用終端機）**：解壓後將 `SDCardOrganizer.app` 拖進「應用程式」→ 雙擊一次（跳出安全警告點「**完成**」，不要移到垃圾桶）→ 開啟 **系統設定 → 隱私權與安全性**，往下捲動點選 **「強制打開」** 並輸入密碼即可。
@@ -22,7 +22,7 @@
 
 1. **背景自動偵測 SD 卡**：預設只觸發含有 `DCIM` 資料夾的卸除式裝置，避免一般隨身碟誤觸（可在設定中取消勾選）。
 2. **確認與選擇目標位置**：偵測後立即掃描並預覽每個 `YYYY-MM-DD` 資料夾的檔案數與總大小，匯入前可自由瀏覽選擇要放的位置，也能勾選「記住此位置作為下次預設目標資料夾」。
-3. **匯入前自訂資料夾名稱**：預設維持拍攝日期（`YYYY-MM-DD`），匯入前可直接改名或在日期後方加上活動備註（如 `2026-12-26(活動)`、`2026-12-26_東京旅遊`）；多日期卡片支援統一加後綴、合併為單一資料夾，或雙擊預覽清單個別改名，並即時預覽與檢查合法字元。
+3. **匯入前自訂資料夾名稱與預設日期格式**：支援 7 種日期格式（`YYYY-MM-DD`、`YYYY.MM.DD`、`YYYY.M.D` 如 `2026.1.3`、`YYYY-M-D`、`YYYYMMDD`、`YYYY_MM_DD`、`YYYY_M_D`），輸入日期時自動辨識格式，並可勾選「將此格式設為下次預設」（或於設定視窗調整）；同時支援改名、在日期後方加上活動備註（如 `2026.1.3(活動)`、`2026-12-26_東京旅遊`）、多日期統一加後綴、合併為單一資料夾或雙擊預覽清單個別改名。
 4. **自動依 `RAW` / `JPG` 分類資料夾**（影片、PNG、HEIC 等其他格式直接放於日期／自訂資料夾下）：
    - 若目標資料夾內**已有** `RAW` / `JPG` 子資料夾（不區分大小寫），將日期資料夾放入對應類型資料夾：
      - `D:\Photos\JPG\2026-12-22\IMG_0001.JPG`
