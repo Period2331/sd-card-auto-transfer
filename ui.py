@@ -17,6 +17,8 @@ from config import (
     DEFAULT_EXTENSIONS,
     VALID_DATE_FORMATS,
     AppConfig,
+    create_desktop_shortcut,
+    create_start_menu_shortcut,
     is_autostart_enabled,
     normalize_extensions,
     open_in_file_manager,
@@ -1219,6 +1221,9 @@ class SettingsDialog(tk.Toplevel):
         btn_row = ttk.Frame(container)
         btn_row.pack(fill="x")
         ttk.Label(btn_row, text=f"目前版本：{APP_VERSION}", style="Muted.TLabel").pack(side="left")
+        ttk.Button(btn_row, text="建立桌面捷徑", command=self._create_shortcut).pack(
+            side="left", padx=(10, 0)
+        )
         ttk.Button(btn_row, text="取消", width=10, command=self._close).pack(side="right")
         ttk.Button(btn_row, text="儲存", width=12, command=self._save).pack(side="right", padx=(0, 8))
 
@@ -1226,6 +1231,24 @@ class SettingsDialog(tk.Toplevel):
             self.hint_label.configure(wraplength=max(240, event.width - 40))
 
         container.bind("<Configure>", _update_wraplength, add="+")
+
+    def _create_shortcut(self) -> None:
+        try:
+            shortcut_path = create_desktop_shortcut()
+            extra = ""
+            if sys.platform == "win32":
+                try:
+                    create_start_menu_shortcut()
+                    extra = "\n（也已同步更新 Windows 開始功能表捷徑）"
+                except Exception:
+                    pass
+            messagebox.showinfo(
+                "已建立桌面捷徑",
+                f"已在桌面建立捷徑：\n{shortcut_path}{extra}",
+                parent=self,
+            )
+        except Exception as exc:
+            messagebox.showerror("建立失敗", f"無法建立桌面捷徑：\n{exc}", parent=self)
 
     def _browse_dir(self) -> None:
         initial = self.target_var.get().strip()
@@ -1312,6 +1335,8 @@ class UpdateDialog(tk.Toplevel):
                 pass
 
         self.status_var = tk.StringVar(value="")
+        self.create_shortcut_var = tk.BooleanVar(value=(sys.platform == "win32"))
+        self.auto_relaunch_var = tk.BooleanVar(value=True)
         self._build_ui()
         self.apply_theme(self._palette)
         self.scroll_frame.bind_mousewheel(self)
@@ -1368,7 +1393,26 @@ class UpdateDialog(tk.Toplevel):
         self.status_label = ttk.Label(container, textvariable=self.status_var, style="Preview.TLabel")
         self.status_label.pack(anchor="w", pady=(0, 6))
         self.progress = ttk.Progressbar(container, mode="determinate", maximum=100, value=0)
-        self.progress.pack(fill="x", pady=(0, 12))
+        self.progress.pack(fill="x", pady=(0, 10))
+
+        shortcut_text = (
+            "更新完成後在桌面建立捷徑（同時加入開始功能表並刪除舊版）"
+            if sys.platform == "win32"
+            else "更新完成後在桌面建立捷徑"
+        )
+        self.shortcut_chk = ttk.Checkbutton(
+            container,
+            text=shortcut_text,
+            variable=self.create_shortcut_var,
+        )
+        self.relaunch_chk = ttk.Checkbutton(
+            container,
+            text="更新完成後自動重新啟動",
+            variable=self.auto_relaunch_var,
+        )
+        if can_self_update() and self.release.asset_url:
+            self.shortcut_chk.pack(anchor="w", pady=(0, 4))
+            self.relaunch_chk.pack(anchor="w", pady=(0, 10))
 
         btn_row = ttk.Frame(container)
         btn_row.pack(fill="x")
@@ -1416,6 +1460,8 @@ class UpdateDialog(tk.Toplevel):
         self._downloading = True
         self._cancel_event.clear()
         self.update_btn.configure(state="disabled")
+        self.shortcut_chk.configure(state="disabled")
+        self.relaunch_chk.configure(state="disabled")
         self.later_btn.configure(text="取消")
         self.status_var.set("正在連線下載新版執行檔...")
         self.progress.configure(value=0, maximum=100)
@@ -1458,9 +1504,18 @@ class UpdateDialog(tk.Toplevel):
             return
         self._downloading = False
         self.progress.configure(value=100)
-        self.status_var.set("下載完成，正在套用更新並重新啟動...")
+        auto_relaunch = bool(self.auto_relaunch_var.get())
+        self.status_var.set(
+            "下載完成，正在套用更新並重新啟動..."
+            if auto_relaunch
+            else "下載完成，正在套用更新並關閉程式..."
+        )
         try:
-            launch_in_place_update(downloaded_path)
+            launch_in_place_update(
+                downloaded_path,
+                create_shortcut=bool(self.create_shortcut_var.get()),
+                auto_relaunch=auto_relaunch,
+            )
         except Exception as exc:
             logger.exception("Failed launching in-place updater")
             self._on_download_error(f"無法啟動更新程序：{exc}")
@@ -1478,6 +1533,8 @@ class UpdateDialog(tk.Toplevel):
         self.status_var.set("已取消下載更新。")
         self.progress.configure(value=0)
         self.update_btn.configure(state="normal")
+        self.shortcut_chk.configure(state="normal")
+        self.relaunch_chk.configure(state="normal")
         self.later_btn.configure(text="稍後再說")
 
     def _on_download_error(self, message: str) -> None:
@@ -1487,6 +1544,8 @@ class UpdateDialog(tk.Toplevel):
         self.status_var.set(f"更新失敗：{message}")
         self.status_label.configure(style="Warn.TLabel")
         self.update_btn.configure(state="normal")
+        self.shortcut_chk.configure(state="normal")
+        self.relaunch_chk.configure(state="normal")
         self.later_btn.configure(text="關閉")
 
     def _on_close_requested(self) -> None:

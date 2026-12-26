@@ -8,8 +8,8 @@
 
 ## 立即下載
 
-- **Windows**：[SDCardOrganizer-v1.4.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.4.0/SDCardOrganizer-v1.4.0-windows-x64.exe)
-- **macOS**：[SDCardOrganizer-v1.4.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.4.0/SDCardOrganizer-v1.4.0-macos.zip)
+- **Windows**：[SDCardOrganizer-v1.5.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.5.0/SDCardOrganizer-v1.5.0-windows-x64.exe)
+- **macOS**：[SDCardOrganizer-v1.5.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.5.0/SDCardOrganizer-v1.5.0-macos.zip)
 
 > **macOS 首次開啟方式**（未經 Apple Developer 簽章，新版 macOS 已取消右鍵「打開」）：
 > 1. **系統設定（不需用終端機）**：解壓後將 `SDCardOrganizer.app` 拖進「應用程式」→ 雙擊一次（跳出安全警告點「**完成**」，不要移到垃圾桶）→ 開啟 **系統設定 → 隱私權與安全性**，往下捲動點選 **「強制打開」** 並輸入密碼即可。
@@ -34,7 +34,7 @@
 6. **重複檔案保護**：預設略過同資料夾內檔名與大小完全相同的檔案；也可改為「一律自動重新命名」或「覆蓋既有檔案」。
 7. **跟隨系統淺色 / 深色模式**：自動偵測 Windows / macOS 系統外觀（含 Windows 深色標題列），並在系統切換深淺色時即時套用。
 8. **整頁捲動與高 DPI 支援**：視窗縮小時可透過滑鼠滾輪或右側捲軸整頁上下捲動，文字會自動換行不裁切。
-9. **內建檢查更新與一鍵原地更新**：啟動時自動檢查 GitHub Releases 是否有新版本，也可從選單點選「檢查更新...」一鍵下載覆蓋並自動重啟；全程保留原有設定與目標路徑，無需刪除重新安裝（Windows / macOS 皆支援）。
+9. **內建檢查更新與一鍵原地更新**：啟動時自動檢查 GitHub Releases 是否有新版本，也可從選單點選「檢查更新...」一鍵更新並自動重啟；Windows 會自動歸位安裝至 `%LOCALAPPDATA%\SDCardOrganizer\SDCardOrganizer.exe`、自動新增至開始功能表（可選建立桌面捷徑）並刪除舊版執行檔，全程保留原有設定與目標路徑。
 10. **系統匣右鍵選單／macOS 圓角控制面板**（macOS 內建現代化卡片介面，即時顯示監聽狀態與預設目標資料夾）：
    - 手動掃描資料夾 / 裝置...
    - 開啟上次目標資料夾

@@ -859,38 +859,156 @@ class TestUpdater(unittest.TestCase):
             self.assertFalse((dest / "bad.exe").exists())
 
     def test_updater_script_generation(self) -> None:
+        from unittest import mock
+
         from updater import (
+            _clean_subprocess_env,
             build_macos_updater_script,
             build_windows_updater_script,
             find_macos_app_bundle,
+            resolve_windows_final_exe,
+        )
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "_PYI_ARCHIVE_FILE": "x",
+                "_PYI_PARENT_PROCESS_LEVEL": "1",
+                "_MEIPASS2": "C:\\tmp",
+                "TCL_LIBRARY": "C:\\tcl",
+                "TK_LIBRARY": "C:\\tk",
+                "SAFE_KEEP": "yes",
+            },
+            clear=False,
+        ):
+            cleaned = _clean_subprocess_env()
+            for k in ("_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL", "_MEIPASS2", "TCL_LIBRARY", "TK_LIBRARY"):
+                self.assertNotIn(k, cleaned)
+            self.assertEqual(cleaned.get("SAFE_KEEP"), "yes")
+
+        self.assertEqual(
+            resolve_windows_final_exe(
+                Path(r"C:\Users\demo\Downloads\SDCardOrganizer-v1.4.0-windows-x64.exe"),
+                install_dir=Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer"),
+            ),
+            Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer\SDCardOrganizer.exe"),
         )
 
         win_script = build_windows_updater_script(
             pid=1234,
             downloaded_exe=Path(r"C:\Temp\new.exe"),
-            target_exe=Path(r"C:\Apps\SDCardOrganizer.exe"),
+            target_exe=Path(r"C:\Apps\SDCardOrganizer-v1.3.0-windows-x64.exe"),
             temp_dir=Path(r"C:\Temp\sdorg"),
+            final_exe=Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer\SDCardOrganizer.exe"),
+            parent_pid=999,
+            create_shortcut=True,
+            auto_relaunch=True,
         )
         self.assertIn("1234", win_script)
+        self.assertIn("PPID=999", win_script)
         self.assertIn("tasklist", win_script)
+        self.assertIn("ping -n 2 127.0.0.1 >nul", win_script)
+        self.assertNotIn("timeout /t", win_script)
+        self.assertIn('copy /y "%SRC%" "%FINAL_EXE%"', win_script)
         self.assertIn(".old", win_script)
-        self.assertIn('start "" "%DST%"', win_script)
+        self.assertIn(":del_loop", win_script)
+        self.assertIn("WScript.Shell", win_script)
+        self.assertIn("GetFolderPath('Programs')", win_script)
+        self.assertIn("GetFolderPath('Desktop')", win_script)
+        self.assertIn("SDCardOrganizer.exe", win_script)
+        self.assertIn('start "" /D "%FINAL_DIR%" "%FINAL_EXE%" --restarted', win_script)
+
+        win_no_sc = build_windows_updater_script(
+            pid=1234,
+            downloaded_exe=Path(r"C:\Temp\new.exe"),
+            target_exe=Path(r"C:\Apps\SDCardOrganizer.exe"),
+            temp_dir=Path(r"C:\Temp\sdorg"),
+            final_exe=Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer\SDCardOrganizer.exe"),
+            create_shortcut=False,
+            auto_relaunch=False,
+        )
+        # Start Menu shortcut is always registered; Desktop shortcut is omitted when create_shortcut=False
+        self.assertIn("GetFolderPath('Programs')", win_no_sc)
+        self.assertNotIn("GetFolderPath('Desktop')", win_no_sc)
+        self.assertNotIn('start ""', win_no_sc)
 
         mac_script = build_macos_updater_script(
             pid=5678,
             downloaded_zip=Path("/tmp/sdorg/new.zip"),
             app_bundle=Path("/Applications/SDCardOrganizer.app"),
             temp_dir=Path("/tmp/sdorg"),
+            create_shortcut=True,
+            auto_relaunch=True,
         )
         self.assertIn("PID=5678", mac_script)
         self.assertIn("ditto -x -k", mac_script)
         self.assertIn(".bak", mac_script)
-        self.assertIn('open "$APP_BUNDLE"', mac_script)
+        self.assertIn('rm -rf "$BAK_BUNDLE"', mac_script)
+        self.assertIn('ln -sfn "$APP_BUNDLE" "$DESKTOP_LINK"', mac_script)
+        self.assertIn('open -n "$APP_BUNDLE" --args --restarted', mac_script)
         self.assertIn("xattr -cr", mac_script)
+
+        mac_no_sc = build_macos_updater_script(
+            pid=5678,
+            downloaded_zip=Path("/tmp/sdorg/new.zip"),
+            app_bundle=Path("/Applications/SDCardOrganizer.app"),
+            temp_dir=Path("/tmp/sdorg"),
+            create_shortcut=False,
+            auto_relaunch=False,
+        )
+        self.assertNotIn("DESKTOP_LINK", mac_no_sc)
+        self.assertNotIn("open -n", mac_no_sc)
 
         found = find_macos_app_bundle(Path("/Applications/SDCardOrganizer.app/Contents/MacOS/SDCardOrganizer"))
         self.assertIsNotNone(found)
         self.assertEqual(found.name, "SDCardOrganizer.app")
+
+    def test_cleanup_old_update_files_and_desktop_shortcut(self) -> None:
+        from config import create_desktop_shortcut, create_start_menu_shortcut, get_desktop_dir
+        from updater import cleanup_old_update_files, migrate_windows_config_if_needed
+
+        self.assertIsInstance(get_desktop_dir(), Path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "app"
+            install_dir = Path(tmp) / "install"
+            desk_dir = Path(tmp) / "desk"
+            prog_dir = Path(tmp) / "programs"
+            app_dir.mkdir()
+            desk_dir.mkdir()
+            prog_dir.mkdir()
+
+            cur_exe = app_dir / "SDCardOrganizer.exe"
+            cur_exe.write_bytes(b"MZcurrent")
+            old1 = app_dir / "SDCardOrganizer.exe.old"
+            old1.write_bytes(b"MZold1")
+            old2 = app_dir / "SDCardOrganizer-v1.3.0-windows-x64.exe.old"
+            old2.write_bytes(b"MZold2")
+            cfg_file = app_dir / "config.json"
+            cfg_file.write_text('{"date_folder_format": "YYYY.M.D"}', encoding="utf-8")
+
+            final_exe = install_dir / "SDCardOrganizer.exe"
+            self.assertTrue(migrate_windows_config_if_needed(cur_exe, final_exe))
+            self.assertTrue((install_dir / "config.json").exists())
+            self.assertIn("YYYY.M.D", (install_dir / "config.json").read_text(encoding="utf-8"))
+
+            removed = cleanup_old_update_files(executable_path=cur_exe)
+            self.assertEqual(removed, 2)
+            self.assertFalse(old1.exists())
+            self.assertFalse(old2.exists())
+            self.assertTrue(cur_exe.exists())
+            self.assertTrue(cfg_file.exists())
+
+            if sys.platform == "win32":
+                lnk = create_desktop_shortcut(target=cur_exe, desktop_dir=desk_dir)
+                self.assertEqual(lnk.name, "SD 卡自動分類小工具.lnk")
+                self.assertTrue(lnk.exists())
+                self.assertGreater(lnk.stat().st_size, 0)
+
+                start_lnk = create_start_menu_shortcut(target=cur_exe, programs_dir=prog_dir)
+                self.assertEqual(start_lnk.name, "SD 卡自動分類小工具.lnk")
+                self.assertTrue(start_lnk.exists())
+                self.assertGreater(start_lnk.stat().st_size, 0)
 
     def test_update_dialog_theme_switching(self) -> None:
         import tkinter as tk

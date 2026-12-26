@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from config import APP_VERSION, GITHUB_REPO
+from config import APP_VERSION, GITHUB_REPO, get_windows_install_dir
 
 _CHUNK_SIZE = 64 * 1024  # 64 KB
 _LEADING_INT_RE = re.compile(r"(\d+)")
@@ -303,43 +304,203 @@ def find_macos_app_bundle(executable_path: Path) -> Path | None:
     return None
 
 
+def resolve_windows_final_exe(target_exe: Path, install_dir: Path | None = None) -> Path:
+    """Return fixed per-user Windows install path (Plan B: ``%LOCALAPPDATA%\\SDCardOrganizer\\SDCardOrganizer.exe``)."""
+    base_dir = install_dir if install_dir is not None else get_windows_install_dir()
+    return base_dir / "SDCardOrganizer.exe"
+
+
+def migrate_windows_config_if_needed(old_exe: Path, final_exe: Path) -> bool:
+    """Copy existing ``config.json`` from ``old_exe`` folder to ``final_exe`` folder if different."""
+    if os.path.normcase(str(old_exe.parent.resolve())) == os.path.normcase(str(final_exe.parent.resolve())):
+        return False
+    old_cfg = old_exe.parent / "config.json"
+    if not old_cfg.is_file():
+        return False
+    final_exe.parent.mkdir(parents=True, exist_ok=True)
+    dst_cfg = final_exe.parent / "config.json"
+    tmp_cfg = final_exe.parent / "config.json.tmp"
+    shutil.copy2(old_cfg, tmp_cfg)
+    tmp_cfg.replace(dst_cfg)
+    return True
+
+
+def cleanup_old_update_files(executable_path: Path | None = None) -> int:
+    """Delete leftover ``.old`` / ``.bak`` files from previous in-place updates."""
+    removed = 0
+    exe_path = (executable_path or Path(sys.executable)).resolve()
+
+    if sys.platform == "win32" or (executable_path is not None and exe_path.suffix.lower() == ".exe"):
+        parent = exe_path.parent
+        if parent.is_dir():
+            for entry in list(parent.iterdir()):
+                if not entry.is_file():
+                    continue
+                low = entry.name.lower()
+                if low.startswith("sdcardorganizer") and low.endswith(".exe.old"):
+                    try:
+                        entry.unlink(missing_ok=True)
+                        removed += 1
+                    except OSError:
+                        pass
+        return removed
+
+    if sys.platform == "darwin":
+        app_bundle = find_macos_app_bundle(exe_path)
+        if app_bundle is not None:
+            bak_path = app_bundle.with_name(f"{app_bundle.name}.bak")
+            if bak_path.exists():
+                try:
+                    shutil.rmtree(bak_path)
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
+
+
+def _clean_subprocess_env() -> dict[str, str]:
+    """Return environment stripped of PyInstaller/Tcl/Python vars that break relaunched binaries."""
+    strip_prefixes = ("_PYI_", "_MEIPASS")
+    strip_exact = {
+        "TCL_LIBRARY",
+        "TK_LIBRARY",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "LD_LIBRARY_PATH",
+    }
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k not in strip_exact and not any(k.startswith(p) for p in strip_prefixes)
+    }
+
+
 def build_windows_updater_script(
     pid: int,
     downloaded_exe: Path,
     target_exe: Path,
     temp_dir: Path,
+    final_exe: Path | None = None,
+    parent_pid: int | None = None,
+    create_shortcut: bool = True,
+    auto_relaunch: bool = True,
 ) -> str:
-    """Generate a safe Windows batch script that waits for exit, swaps .exe in place, and relaunches."""
+    """Generate a safe Windows batch script that swaps .exe, creates shortcut, deletes old files, and relaunches."""
+    dst_final = final_exe if final_exe is not None else resolve_windows_final_exe(target_exe)
     src = str(downloaded_exe)
-    dst = str(target_exe)
-    bak = f"{dst}.old"
+    old_exe = str(target_exe)
+    final_str = str(dst_final)
+    final_dir = str(dst_final.parent)
+    bak = f"{old_exe}.old"
+    final_bak = f"{final_str}.old"
+    same_path = os.path.normcase(old_exe) == os.path.normcase(final_str)
     tmp = str(temp_dir)
+    ppid_val = int(parent_pid) if (parent_pid is not None and int(parent_pid) != int(pid)) else 0
+
+    wait_ppid_block = ""
+    if ppid_val > 0:
+        wait_ppid_block = (
+            f'set "PPID={ppid_val}"\r\n'
+            "set /a PTRIES=0\r\n"
+            ":wait_ppid\r\n"
+            'tasklist /FI "PID eq %PPID%" 2>nul | find "%PPID%" >nul\r\n'
+            "if errorlevel 1 goto settle\r\n"
+            "set /a PTRIES+=1\r\n"
+            "if %PTRIES% GEQ 20 goto settle\r\n"
+            "ping -n 2 127.0.0.1 >nul\r\n"
+            "goto wait_ppid\r\n"
+        )
+
+    # Always create/update Windows Start Menu shortcut; optionally Desktop shortcut too.
+    # Pure ASCII PowerShell using Unicode codepoints for "SD 卡自動分類小工具.lnk".
+    desktop_ps = (
+        "$desk=[Environment]::GetFolderPath('Desktop'); "
+        "$sc2=$ws.CreateShortcut((Join-Path $desk $name)); "
+        "$sc2.TargetPath=$env:SDORG_TARGET; "
+        "$sc2.WorkingDirectory=$env:SDORG_WORKDIR; "
+        "$sc2.IconLocation=$env:SDORG_TARGET+',0'; "
+        "$sc2.Save(); "
+        if create_shortcut
+        else ""
+    )
+    shortcut_block = (
+        'set "SDORG_TARGET=%FINAL_EXE%"\r\n'
+        'set "SDORG_WORKDIR=%FINAL_DIR%"\r\n'
+        'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '
+        '"$name=[string]::Concat(\'SD \',[char]0x5361,[char]0x81EA,[char]0x52D5,[char]0x5206,[char]0x985E,[char]0x5C0F,[char]0x5DE5,[char]0x5177,\'.lnk\'); '
+        "$ws=New-Object -ComObject WScript.Shell; "
+        "$prog=[Environment]::GetFolderPath('Programs'); "
+        "$sc=$ws.CreateShortcut((Join-Path $prog $name)); "
+        "$sc.TargetPath=$env:SDORG_TARGET; "
+        "$sc.WorkingDirectory=$env:SDORG_WORKDIR; "
+        "$sc.IconLocation=$env:SDORG_TARGET+',0'; "
+        "$sc.Save(); "
+        f'{desktop_ps}" >nul 2>&1\r\n'
+    )
+
+    relaunch_line = 'start "" /D "%FINAL_DIR%" "%FINAL_EXE%" --restarted\r\n' if auto_relaunch else ""
+
+    backup_final_line = ""
+    restore_final_line = ""
+    del_final_bak_line = ""
+    del_check_line = 'if not exist "%BAK%" goto cleanup\r\n'
+    if not same_path:
+        backup_final_line = (
+            'if exist "%FINAL_BAK%" del /f /q "%FINAL_BAK%" >nul 2>&1\r\n'
+            'if exist "%FINAL_EXE%" move /y "%FINAL_EXE%" "%FINAL_BAK%" >nul 2>&1\r\n'
+        )
+        restore_final_line = '  if exist "%FINAL_BAK%" move /y "%FINAL_BAK%" "%FINAL_EXE%" >nul 2>&1\r\n'
+        del_final_bak_line = 'if exist "%FINAL_BAK%" del /f /q "%FINAL_BAK%" >nul 2>&1\r\n'
+        del_check_line = 'if not exist "%BAK%" if not exist "%FINAL_BAK%" goto cleanup\r\n'
+
     return (
         "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
         "setlocal\r\n"
         f'set "PID={int(pid)}"\r\n'
         f'set "SRC={src}"\r\n'
-        f'set "DST={dst}"\r\n'
+        f'set "OLD_EXE={old_exe}"\r\n'
+        f'set "FINAL_EXE={final_str}"\r\n'
+        f'set "FINAL_DIR={final_dir}"\r\n'
         f'set "BAK={bak}"\r\n'
+        f'set "FINAL_BAK={final_bak}"\r\n'
         f'set "TMPDIR={tmp}"\r\n'
         "set /a TRIES=0\r\n"
         ":wait_loop\r\n"
         'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
-        "if errorlevel 1 goto do_swap\r\n"
+        f"if errorlevel 1 goto {'wait_ppid_start' if ppid_val > 0 else 'settle'}\r\n"
         "set /a TRIES+=1\r\n"
-        "if %TRIES% GEQ 30 goto do_swap\r\n"
-        "timeout /t 1 /nobreak >nul\r\n"
+        f"if %TRIES% GEQ 30 goto {'wait_ppid_start' if ppid_val > 0 else 'settle'}\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
         "goto wait_loop\r\n"
+        + (":wait_ppid_start\r\n" + wait_ppid_block if ppid_val > 0 else "")
+        + ":settle\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
         ":do_swap\r\n"
+        'if not exist "%FINAL_DIR%" mkdir "%FINAL_DIR%" >nul 2>&1\r\n'
         'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1\r\n'
-        'if exist "%DST%" move /y "%DST%" "%BAK%" >nul 2>&1\r\n'
-        'move /y "%SRC%" "%DST%" >nul 2>&1\r\n'
+        f"{backup_final_line}"
+        'if exist "%OLD_EXE%" move /y "%OLD_EXE%" "%BAK%" >nul 2>&1\r\n'
+        'copy /y "%SRC%" "%FINAL_EXE%" >nul 2>&1\r\n'
         "if errorlevel 1 (\r\n"
-        '  if exist "%BAK%" move /y "%BAK%" "%DST%" >nul 2>&1\r\n'
+        '  if exist "%BAK%" move /y "%BAK%" "%OLD_EXE%" >nul 2>&1\r\n'
+        f"{restore_final_line}"
         "  goto cleanup\r\n"
         ")\r\n"
+        'del /f /q "%SRC%" >nul 2>&1\r\n'
+        f"{shortcut_block}"
+        f"{relaunch_line}"
+        "set /a DEL_TRIES=0\r\n"
+        ":del_loop\r\n"
         'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1\r\n'
-        'start "" "%DST%"\r\n'
+        f"{del_final_bak_line}"
+        f"{del_check_line}"
+        "set /a DEL_TRIES+=1\r\n"
+        "if %DEL_TRIES% GEQ 15 goto cleanup\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
+        "goto del_loop\r\n"
         ":cleanup\r\n"
         'if exist "%TMPDIR%" rmdir /s /q "%TMPDIR%" >nul 2>&1\r\n'
         'del /f /q "%~f0" >nul 2>&1\r\n'
@@ -351,13 +512,34 @@ def build_macos_updater_script(
     downloaded_zip: Path,
     app_bundle: Path,
     temp_dir: Path,
+    create_shortcut: bool = True,
+    auto_relaunch: bool = True,
 ) -> str:
-    """Generate a bash script that waits for exit, replaces .app in place, and relaunches."""
+    """Generate a bash script that replaces .app, removes old backup, optionally creates Desktop shortcut, and relaunches."""
     zip_q = _sh_quote(str(downloaded_zip))
     app_q = _sh_quote(str(app_bundle))
     bak_q = _sh_quote(f"{app_bundle}.bak")
     tmp_q = _sh_quote(str(temp_dir))
     extract_q = _sh_quote(str(temp_dir / "extracted"))
+
+    shortcut_block = ""
+    if create_shortcut:
+        shortcut_block = (
+            '  DESKTOP_LINK="$HOME/Desktop/$(basename "$APP_BUNDLE")"\n'
+            '  if [ -d "$HOME/Desktop" ] && [ "$APP_BUNDLE" != "$DESKTOP_LINK" ]; then\n'
+            '    if [ ! -e "$DESKTOP_LINK" ] || [ -L "$DESKTOP_LINK" ]; then\n'
+            '      ln -sfn "$APP_BUNDLE" "$DESKTOP_LINK" 2>/dev/null || true\n'
+            "    fi\n"
+            "  fi\n"
+        )
+
+    relaunch_block = ""
+    if auto_relaunch:
+        relaunch_block = (
+            "  sleep 1\n"
+            '  open -n "$APP_BUNDLE" --args --restarted\n'
+        )
+
     return (
         "#!/usr/bin/env bash\n"
         "set -u\n"
@@ -395,7 +577,8 @@ def build_macos_updater_script(
         'if mv "$NEW_APP" "$APP_BUNDLE" 2>/dev/null || ditto "$NEW_APP" "$APP_BUNDLE"; then\n'
         '  rm -rf "$BAK_BUNDLE"\n'
         '  xattr -cr "$APP_BUNDLE" 2>/dev/null || true\n'
-        '  open "$APP_BUNDLE"\n'
+        f"{shortcut_block}"
+        f"{relaunch_block}"
         "else\n"
         '  if [ -d "$BAK_BUNDLE" ]; then\n'
         '    mv "$BAK_BUNDLE" "$APP_BUNDLE"\n'
@@ -410,19 +593,35 @@ def _sh_quote(value: str) -> str:
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
-def launch_in_place_update(downloaded_file: Path, pid: int | None = None) -> None:
-    """Spawn a detached helper script that replaces the running binary and restarts it."""
+def launch_in_place_update(
+    downloaded_file: Path,
+    pid: int | None = None,
+    create_shortcut: bool = True,
+    auto_relaunch: bool = True,
+) -> None:
+    """Spawn a detached helper script that replaces the running binary and optionally restarts it."""
     current_pid = os.getpid() if pid is None else pid
     temp_dir = downloaded_file.resolve().parent
+    clean_env = _clean_subprocess_env()
 
     if sys.platform == "win32":
         target_exe = Path(sys.executable).resolve()
+        final_exe = resolve_windows_final_exe(target_exe)
+        try:
+            migrate_windows_config_if_needed(target_exe, final_exe)
+        except OSError:
+            pass
+        parent_pid = os.getppid() if (pid is None and getattr(sys, "frozen", False)) else None
         script_path = Path(tempfile.gettempdir()) / f"sdorg_update_{current_pid}.bat"
         script_text = build_windows_updater_script(
             pid=current_pid,
             downloaded_exe=downloaded_file.resolve(),
             target_exe=target_exe,
             temp_dir=temp_dir,
+            final_exe=final_exe,
+            parent_pid=parent_pid,
+            create_shortcut=create_shortcut,
+            auto_relaunch=auto_relaunch,
         )
         script_path.write_text(script_text, encoding="utf-8")
         creation_flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
@@ -430,6 +629,7 @@ def launch_in_place_update(downloaded_file: Path, pid: int | None = None) -> Non
             ["cmd.exe", "/c", str(script_path)],
             creationflags=creation_flags,
             close_fds=True,
+            env=clean_env,
         )
         return
 
@@ -443,6 +643,8 @@ def launch_in_place_update(downloaded_file: Path, pid: int | None = None) -> Non
             downloaded_zip=downloaded_file.resolve(),
             app_bundle=app_bundle,
             temp_dir=temp_dir,
+            create_shortcut=create_shortcut,
+            auto_relaunch=auto_relaunch,
         )
         script_path.write_text(script_text, encoding="utf-8")
         os.chmod(script_path, 0o700)
@@ -450,6 +652,7 @@ def launch_in_place_update(downloaded_file: Path, pid: int | None = None) -> Non
             ["/bin/bash", str(script_path)],
             start_new_session=True,
             close_fds=True,
+            env=clean_env,
         )
         return
 

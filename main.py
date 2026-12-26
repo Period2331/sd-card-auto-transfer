@@ -6,18 +6,28 @@ import queue
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from config import APP_VERSION, AppConfig, get_app_dir, load_config, open_in_file_manager
+from config import (
+    APP_VERSION,
+    AppConfig,
+    create_start_menu_shortcut,
+    get_app_dir,
+    is_autostart_enabled,
+    load_config,
+    open_in_file_manager,
+    set_autostart,
+)
 from detector import DriveInfo, DriveWatcher
 from icon_gen import ensure_icon_file
 from theme import apply_windows_titlebar_theme, is_system_dark_mode
 from tray import TrayIcon
 from ui import ImportDialog, MacControlPanel, SettingsDialog, UpdateDialog, configure_ttk_styles
-from updater import ReleaseInfo, check_for_update
+from updater import ReleaseInfo, check_for_update, cleanup_old_update_files
 
 if sys.platform == "win32":
     import ctypes
@@ -108,6 +118,23 @@ class SDOrganizerApp:
         self.logger = logging.getLogger("SDOrganizerApp")
 
         self.config, self.is_first_run = load_config()
+        if getattr(sys, "frozen", False):
+            try:
+                removed = cleanup_old_update_files()
+                if removed:
+                    self.logger.info("Cleaned up %d leftover old update file(s)", removed)
+            except Exception:
+                self.logger.exception("Failed cleaning up old update files")
+            try:
+                if is_autostart_enabled():
+                    set_autostart(True)
+            except Exception:
+                self.logger.exception("Failed refreshing autostart path")
+            if sys.platform == "win32":
+                try:
+                    create_start_menu_shortcut()
+                except Exception:
+                    self.logger.exception("Failed registering Start Menu shortcut")
         self.icon_path: Path | None = None
         if sys.platform == "win32":
             self.icon_path = ensure_icon_file(self.app_dir / "assets" / "sd_icon.ico")
@@ -475,7 +502,15 @@ class SDOrganizerApp:
 
 def main() -> int:
     _enable_dpi_awareness()
+    restarted = "--restarted" in sys.argv[1:]
     lock_handle, is_primary = _acquire_single_instance_lock()
+    if not is_primary and restarted:
+        for _ in range(40):
+            _release_single_instance_lock(lock_handle)
+            time.sleep(0.25)
+            lock_handle, is_primary = _acquire_single_instance_lock()
+            if is_primary:
+                break
     if not is_primary:
         temp_root = tk.Tk()
         temp_root.withdraw()

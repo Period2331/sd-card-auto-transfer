@@ -56,7 +56,7 @@ VALID_DATE_FORMATS: tuple[str, ...] = (
     "YYYY_M_D",
 )
 
-APP_VERSION = "v1.4.0"
+APP_VERSION = "v1.5.0"
 GITHUB_REPO = "Period2331/sd-card-auto-transfer"
 
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -280,3 +280,155 @@ def set_autostart(enabled: bool, main_script: Path | None = None) -> None:
                 plist_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def get_windows_install_dir() -> Path:
+    """Return the fixed per-user Windows install directory (no admin required)."""
+    local_base = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+    return local_base / "SDCardOrganizer"
+
+
+def get_desktop_dir() -> Path:
+    """Return the user's real Desktop directory (handles OneDrive redirection on Windows)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            CSIDL_DESKTOPDIRECTORY = 0x0010
+            res = ctypes.windll.shell32.SHGetFolderPathW(None, CSIDL_DESKTOPDIRECTORY, None, 0, buf)
+            if res == 0 and buf.value:
+                return Path(buf.value)
+        except Exception:
+            pass
+    return Path.home() / "Desktop"
+
+
+def get_start_menu_programs_dir() -> Path:
+    """Return the user's Windows Start Menu Programs directory."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            CSIDL_PROGRAMS = 0x0002
+            res = ctypes.windll.shell32.SHGetFolderPathW(None, CSIDL_PROGRAMS, None, 0, buf)
+            if res == 0 and buf.value:
+                return Path(buf.value)
+        except Exception:
+            pass
+        roaming = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+        return roaming / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    return Path.home()
+
+
+def _resolve_windows_shortcut_target(target: Path | None = None) -> tuple[Path, str, Path, str]:
+    if target is not None:
+        target_path = target.resolve()
+        return target_path, "", target_path.parent, f"{target_path},0"
+    if getattr(sys, "frozen", False):
+        target_path = Path(sys.executable).resolve()
+        return target_path, "", target_path.parent, f"{target_path},0"
+    target_path = get_pythonw_executable().resolve()
+    script = (Path(__file__).resolve().parent / "main.py").resolve()
+    ico = script.parent / "assets" / "sd_icon.ico"
+    icon_loc = str(ico) if ico.exists() else f"{target_path},0"
+    return target_path, f'"{script}"', script.parent, icon_loc
+
+
+def _create_windows_lnk(
+    lnk_path: Path,
+    target_path: Path,
+    args: str,
+    work_dir: Path,
+    icon_loc: str,
+) -> Path:
+    lnk_path.parent.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["SDORG_LNK"] = str(lnk_path)
+    env["SDORG_TARGET"] = str(target_path)
+    env["SDORG_ARGS"] = args
+    env["SDORG_WORKDIR"] = str(work_dir)
+    env["SDORG_ICON"] = icon_loc
+
+    ps_cmd = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        "$sc = $ws.CreateShortcut($env:SDORG_LNK); "
+        "$sc.TargetPath = $env:SDORG_TARGET; "
+        "$sc.Arguments = $env:SDORG_ARGS; "
+        "$sc.WorkingDirectory = $env:SDORG_WORKDIR; "
+        "$sc.IconLocation = $env:SDORG_ICON; "
+        "$sc.Save()"
+    )
+    creation_flags = 0x08000000  # CREATE_NO_WINDOW
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        creationflags=creation_flags,
+        check=False,
+    )
+    if proc.returncode != 0 or not lnk_path.exists():
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise OSError(f"無法建立捷徑：{detail or 'PowerShell 執行失敗'}")
+    return lnk_path
+
+
+def create_start_menu_shortcut(
+    target: Path | None = None,
+    programs_dir: Path | None = None,
+) -> Path:
+    """Create or update a Start Menu shortcut on Windows."""
+    if sys.platform != "win32":
+        raise RuntimeError("此功能僅適用於 Windows。")
+    prog_dir = programs_dir if programs_dir is not None else get_start_menu_programs_dir()
+    lnk_path = prog_dir / "SD 卡自動分類小工具.lnk"
+    target_path, args, work_dir, icon_loc = _resolve_windows_shortcut_target(target)
+    return _create_windows_lnk(lnk_path, target_path, args, work_dir, icon_loc)
+
+
+def create_desktop_shortcut(
+    target: Path | None = None,
+    desktop_dir: Path | None = None,
+) -> Path:
+    """Create or update a Desktop shortcut pointing to the app executable."""
+    desk = desktop_dir if desktop_dir is not None else get_desktop_dir()
+    desk.mkdir(parents=True, exist_ok=True)
+
+    if sys.platform == "win32":
+        lnk_path = desk / "SD 卡自動分類小工具.lnk"
+        target_path, args, work_dir, icon_loc = _resolve_windows_shortcut_target(target)
+        return _create_windows_lnk(lnk_path, target_path, args, work_dir, icon_loc)
+
+    if sys.platform == "darwin":
+        app_bundle: Path | None = None
+        if target is not None:
+            resolved = target.resolve()
+            if resolved.suffix.lower() == ".app":
+                app_bundle = resolved
+            else:
+                for p in resolved.parents:
+                    if p.suffix.lower() == ".app":
+                        app_bundle = p
+                        break
+        else:
+            for p in Path(sys.executable).resolve().parents:
+                if p.suffix.lower() == ".app":
+                    app_bundle = p
+                    break
+        if app_bundle is None:
+            raise RuntimeError("目前以原始碼執行，無法建立 .app 桌面捷徑。")
+
+        link_path = desk / app_bundle.name
+        if app_bundle.resolve() == link_path.resolve():
+            return link_path
+        if link_path.exists() and not link_path.is_symlink():
+            raise RuntimeError("桌面已有同名的實體應用程式，略過建立捷徑以避免覆蓋。")
+        if link_path.is_symlink():
+            link_path.unlink()
+        link_path.symlink_to(app_bundle.resolve())
+        return link_path
+
+    raise RuntimeError("目前作業系統不支援自動建立桌面捷徑。")
