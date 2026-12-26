@@ -8,8 +8,8 @@
 
 ## 立即下載
 
-- **Windows**：[SDCardOrganizer-v1.2.1-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.1/SDCardOrganizer-v1.2.1-windows-x64.exe)
-- **macOS**：[SDCardOrganizer-v1.2.1-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.1/SDCardOrganizer-v1.2.1-macos.zip)
+- **Windows**：[SDCardOrganizer-v1.2.2-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.2/SDCardOrganizer-v1.2.2-windows-x64.exe)
+- **macOS**：[SDCardOrganizer-v1.2.2-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.2/SDCardOrganizer-v1.2.2-macos.zip)
 
 > **macOS 首次開啟方式**（未經 Apple Developer 簽章，新版 macOS 已取消右鍵「打開」）：
 > 1. **系統設定（不需用終端機）**：解壓後將 `SDCardOrganizer.app` 拖進「應用程式」→ 雙擊一次（跳出安全警告點「**完成**」，不要移到垃圾桶）→ 開啟 **系統設定 → 隱私權與安全性**，往下捲動點選 **「強制打開」** 並輸入密碼即可。

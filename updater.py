@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,70 @@ from config import APP_VERSION, GITHUB_REPO
 
 _CHUNK_SIZE = 64 * 1024  # 64 KB
 _LEADING_INT_RE = re.compile(r"(\d+)")
+_CACHED_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def _create_ssl_context() -> ssl.SSLContext:
+    """Create an SSLContext with verified root CA certificates on all platforms.
+
+    On macOS, PyInstaller-frozen Python bundles can lack a default OpenSSL CA path;
+    explicitly load the system CA bundle or SystemRootCertificates keychain when needed.
+    """
+    env_ca = os.environ.get("SSL_CERT_FILE", "").strip()
+    if env_ca and Path(env_ca).is_file():
+        return ssl.create_default_context(cafile=env_ca)
+
+    if sys.platform == "darwin":
+        for ca_path in ("/etc/ssl/cert.pem", "/private/etc/ssl/cert.pem"):
+            p = Path(ca_path)
+            if p.is_file() and p.stat().st_size > 0:
+                try:
+                    ctx = ssl.create_default_context(cafile=str(p))
+                    if ctx.cert_store_stats().get("x509_ca", 0) > 0:
+                        return ctx
+                except (OSError, ssl.SSLError):
+                    pass
+
+        try:
+            proc = subprocess.run(
+                [
+                    "/usr/bin/security",
+                    "find-certificate",
+                    "-a",
+                    "-p",
+                    "/System/Library/Keychains/SystemRootCertificates.keychain",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            if proc.returncode == 0 and "BEGIN CERTIFICATE" in proc.stdout:
+                ctx = ssl.create_default_context(cadata=proc.stdout)
+                if ctx.cert_store_stats().get("x509_ca", 0) > 0:
+                    return ctx
+        except (OSError, subprocess.SubprocessError, ssl.SSLError):
+            pass
+
+    try:
+        import certifi  # type: ignore[import-not-found]
+
+        cert_path = Path(certifi.where())
+        if cert_path.is_file():
+            ctx = ssl.create_default_context(cafile=str(cert_path))
+            if ctx.cert_store_stats().get("x509_ca", 0) > 0:
+                return ctx
+    except Exception:
+        pass
+
+    return ssl.create_default_context()
+
+
+def _get_ssl_context() -> ssl.SSLContext:
+    global _CACHED_SSL_CONTEXT
+    if _CACHED_SSL_CONTEXT is None:
+        _CACHED_SSL_CONTEXT = _create_ssl_context()
+    return _CACHED_SSL_CONTEXT
 
 
 @dataclass(frozen=True)
@@ -94,7 +159,7 @@ def _default_fetcher(url: str, timeout: float) -> bytes:
             "User-Agent": f"SDCardOrganizer/{APP_VERSION}",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
         return resp.read()
 
 
@@ -152,7 +217,7 @@ def _default_opener(url: str, timeout: float):
         url,
         headers={"User-Agent": f"SDCardOrganizer/{APP_VERSION}"},
     )
-    return urllib.request.urlopen(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context())
 
 
 def download_update_asset(
@@ -327,7 +392,7 @@ def build_macos_updater_script(
         'if [ -d "$APP_BUNDLE" ]; then\n'
         '  mv "$APP_BUNDLE" "$BAK_BUNDLE" || { rm -rf "$TMP_DIR"; rm -f "$0"; exit 1; }\n'
         "fi\n"
-        'if mv "$NEW_APP" "$APP_BUNDLE"; then\n'
+        'if mv "$NEW_APP" "$APP_BUNDLE" 2>/dev/null || ditto "$NEW_APP" "$APP_BUNDLE"; then\n'
         '  rm -rf "$BAK_BUNDLE"\n'
         '  xattr -cr "$APP_BUNDLE" 2>/dev/null || true\n'
         '  open "$APP_BUNDLE"\n'

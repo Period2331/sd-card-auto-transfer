@@ -666,6 +666,27 @@ class TestUpdater(unittest.TestCase):
         self.assertIsNone(rel3)
         self.assertIn("offline", err3 or "")
 
+    def test_ssl_context_has_trusted_cas_and_used_by_urllib(self) -> None:
+        import ssl
+        import urllib.request
+        from unittest import mock
+
+        from updater import _create_ssl_context, _default_fetcher, _default_opener
+
+        ctx = _create_ssl_context()
+        self.assertIsInstance(ctx, ssl.SSLContext)
+        self.assertGreater(ctx.cert_store_stats().get("x509_ca", 0), 0)
+
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value.read.return_value = b"{}"
+        with mock.patch.object(urllib.request, "urlopen", return_value=fake_resp) as m_open:
+            _default_fetcher("https://api.github.com/repos/example/repo/releases/latest", 5.0)
+            self.assertIsInstance(m_open.call_args.kwargs.get("context"), ssl.SSLContext)
+
+        with mock.patch.object(urllib.request, "urlopen", return_value=fake_resp) as m_open:
+            _default_opener("https://github.com/example/repo/releases/download/v1.0.0/app.zip", 5.0)
+            self.assertIsInstance(m_open.call_args.kwargs.get("context"), ssl.SSLContext)
+
     def test_download_update_asset_validation(self) -> None:
         import io
 

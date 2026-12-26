@@ -1,5 +1,13 @@
 # 更新紀錄（Changelog）
 
+## [v1.2.2] - 2026-12-26
+
+### 修正
+- **修正 macOS 自動檢查與下載更新 SSL 憑證錯誤**：打包版 `.app` 改為自動載入 macOS 系統根憑證（`/etc/ssl/cert.pem` 與系統 `SystemRootCertificates.keychain` 後備），解決 `SSL: CERTIFICATE_VERIFY_FAILED (unable to get local issuer certificate)` 問題並維持完整憑證驗證。
+- **強化 macOS 原地更新腳本**：替換 `.app` 時增加跨磁碟區 `ditto` 後備複製機制，避免 `mv` 跨磁碟區失敗。
+
+---
+
 ## [v1.2.1] - 2026-12-26
 
 ### 改善
