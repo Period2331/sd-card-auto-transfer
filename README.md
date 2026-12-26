@@ -11,7 +11,12 @@
 - **Windows**：[SDCardOrganizer-v1.2.0-windows-x64.exe](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.0/SDCardOrganizer-v1.2.0-windows-x64.exe)
 - **macOS**：[SDCardOrganizer-v1.2.0-macos.zip](https://github.com/Period2331/sd-card-auto-transfer/releases/download/v1.2.0/SDCardOrganizer-v1.2.0-macos.zip)
 
-> **macOS 首次開啟提示**：由於未經 Apple Developer 簽章，解壓後第一次開啟若跳出「無法驗證開發者」，請於 Finder 對 `SDCardOrganizer.app` 按右鍵 → **打開**，或在終端機執行 `xattr -cr SDCardOrganizer.app` 後再開啟。
+> **macOS 首次開啟方式**（未經 Apple Developer 簽章，新版 macOS 已取消右鍵「打開」）：
+> 1. **系統設定（不需用終端機）**：解壓後將 `SDCardOrganizer.app` 拖進「應用程式」→ 雙擊一次（跳出安全警告點「**完成**」，不要移到垃圾桶）→ 開啟 **系統設定 → 隱私權與安全性**，往下捲動點選 **「強制打開」** 並輸入密碼即可。
+> 2. **終端機一行指令**（若顯示「已損毀」或找不到強制打開按鈕）：將 `SDCardOrganizer.app` 放入「應用程式」後，開啟終端機執行：
+>    `xattr -cr /Applications/SDCardOrganizer.app && open /Applications/SDCardOrganizer.app`
+>    （若還沒移到應用程式、留在「下載項目」，路徑改為 `~/Downloads/SDCardOrganizer.app`；或輸入 `xattr -cr ` 加上一個空白，將 `SDCardOrganizer.app` 拖進終端機按 Enter 後再雙擊開啟。）
+> 3. **Apple Silicon（M1–M4）提示**：若首次啟動時系統提示安裝 Rosetta 2，點擊安裝即可執行。
 
 ## 主要功能
 

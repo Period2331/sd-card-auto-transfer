@@ -61,6 +61,8 @@ jobs:
       - name: Build macOS APP
         run: |
           python3 -m PyInstaller --noconfirm --clean --onedir --windowed --name SDCardOrganizer main.py
+          codesign --force --deep --sign - dist/SDCardOrganizer.app
+          codesign --verify --deep --verbose=2 dist/SDCardOrganizer.app
           cd dist
           ditto -c -k --sequesterRsrc --keepParent SDCardOrganizer.app SDCardOrganizer-macOS.zip
 
