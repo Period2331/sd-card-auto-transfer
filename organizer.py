@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from collections import defaultdict, deque
@@ -27,6 +28,53 @@ JPG_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg"})
 _COPY_CHUNK_SIZE = 1024 * 1024  # 1 MB
 _PROGRESS_REPORT_INTERVAL_SEC = 0.12
 _SPEED_WINDOW_SEC = 3.0
+_INVALID_FOLDER_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
+def validate_folder_name(name: str) -> tuple[str, str | None]:
+    """Validate a single destination folder name (cross-platform Windows + macOS safe).
+
+    Returns ``(cleaned_name, error_message)``. An empty string is valid and means
+    "use the default shooting date folder name".
+    """
+    cleaned = (name or "").strip()
+    if not cleaned:
+        return "", None
+    if cleaned in (".", "..") or _INVALID_FOLDER_CHARS_RE.search(cleaned):
+        return "", '資料夾名稱不可包含 \\ / : * ? " < > | 或控制字元'
+    if cleaned.endswith("."):
+        return "", "資料夾名稱結尾不可為句點（.）"
+    base_upper = cleaned.split(".", 1)[0].upper()
+    if base_upper in _WINDOWS_RESERVED_NAMES:
+        return "", f"資料夾名稱不可使用系統保留名稱（{base_upper}）"
+    return cleaned, None
+
+
+def apply_date_suffix(date_str: str, suffix: str) -> str:
+    """Append ``suffix`` after ``date_str``, inserting ``_`` if no separator is given."""
+    raw = (suffix or "").rstrip()
+    if not raw.strip():
+        return date_str
+    if raw[0] in (" ", "_", "-", ".", "(", "（"):
+        return f"{date_str}{raw}"
+    return f"{date_str}_{raw}"
+
+
+def resolve_folder_name(
+    date_str: str,
+    folder_name_map: dict[str, str] | None = None,
+) -> str:
+    """Return the effective folder name for ``date_str`` given optional overrides."""
+    if folder_name_map:
+        custom = (folder_name_map.get(date_str) or "").strip()
+        if custom:
+            return custom
+    return date_str
 
 
 def classify_media_type(file_path: Path) -> str | None:
@@ -65,27 +113,30 @@ def resolve_target_folder(
     media: MediaFile,
     target_root: Path,
     type_folders: dict[str, Path] | None = None,
+    folder_name_map: dict[str, str] | None = None,
 ) -> Path:
     """Return destination folder for ``media``.
 
     - If ``target_root`` contains a matching top-level ``RAW``/``JPG`` folder,
-      routes to ``<RAW|JPG>/YYYY-MM-DD``.
-    - Otherwise, for ``RAW``/``JPG`` files, routes to ``YYYY-MM-DD/raw`` or
-      ``YYYY-MM-DD/jpg``.
-    - Other formats (videos, PNG, HEIC, etc.) go directly into ``YYYY-MM-DD``.
+      routes to ``<RAW|JPG>/<folder_name>``.
+    - Otherwise, for ``RAW``/``JPG`` files, routes to ``<folder_name>/raw`` or
+      ``<folder_name>/jpg``.
+    - Other formats (videos, PNG, HEIC, etc.) go directly into ``<folder_name>``.
     """
     folders = detect_type_folders(target_root) if type_folders is None else type_folders
+    folder_name = resolve_folder_name(media.date_str, folder_name_map)
     media_type = classify_media_type(media.source_path)
     if media_type in ("RAW", "JPG"):
         if media_type in folders:
-            return folders[media_type] / media.date_str
-        return target_root / media.date_str / media_type.lower()
-    return target_root / media.date_str
+            return folders[media_type] / folder_name
+        return target_root / folder_name / media_type.lower()
+    return target_root / folder_name
 
 
 def build_destination_preview_groups(
     files: list[MediaFile],
     target_root: Path | None,
+    folder_name_map: dict[str, str] | None = None,
 ) -> tuple[list[tuple[str, int, int]], dict[str, Path]]:
     """Group ``files`` by their actual destination folder labels for UI preview.
 
@@ -96,14 +147,15 @@ def build_destination_preview_groups(
     grouped_bytes: dict[str, int] = defaultdict(int)
 
     for media in files:
+        folder_name = resolve_folder_name(media.date_str, folder_name_map)
         media_type = classify_media_type(media.source_path)
         if media_type in ("RAW", "JPG"):
             if media_type in type_folders:
-                label = str(Path(type_folders[media_type].name) / media.date_str)
+                label = str(Path(type_folders[media_type].name) / folder_name)
             else:
-                label = str(Path(media.date_str) / media_type.lower())
+                label = str(Path(folder_name) / media_type.lower())
         else:
-            label = media.date_str
+            label = folder_name
         grouped_counts[label] += 1
         grouped_bytes[label] += media.size
 
@@ -330,6 +382,7 @@ def copy_media_files(
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[CopyProgress], None] | None = None,
     progress_interval: float = _PROGRESS_REPORT_INTERVAL_SEC,
+    folder_name_map: dict[str, str] | None = None,
 ) -> CopyResult:
     """Copy ``files`` into ``<target_root>/YYYY-MM-DD/`` folders without modifying originals.
 
@@ -400,7 +453,12 @@ def copy_media_files(
             result.cancelled = True
             break
 
-        dest_folder = resolve_target_folder(media, target_root, type_folders)
+        dest_folder = resolve_target_folder(
+            media,
+            target_root,
+            type_folders,
+            folder_name_map=folder_name_map,
+        )
         tmp_path: Path | None = None
 
         _emit_progress(idx, media.source_path.name, force=True)

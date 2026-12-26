@@ -22,12 +22,14 @@ from icon_gen import ensure_icon_file
 from metadata import get_shooting_date, get_shooting_datetime
 from organizer import (
     CopyProgress,
+    apply_date_suffix,
     build_destination_preview_groups,
     copy_media_files,
     format_bytes,
     format_duration,
     format_speed,
     scan_source,
+    validate_folder_name,
 )
 
 
@@ -403,6 +405,70 @@ class TestOrganizer(unittest.TestCase):
         self.assertTrue((self.dest_root / "raw" / "2026-12-22" / "IMG_0002.CR2").exists())
         self.assertTrue((self.dest_root / "2026-12-22" / "jpg" / "IMG_0002.JPG").exists())
         self.assertTrue((self.dest_root / "2026-12-22" / "C0001.MP4").exists())
+
+    def test_validate_folder_name_and_suffix(self) -> None:
+        self.assertEqual(validate_folder_name(""), ("", None))
+        self.assertEqual(validate_folder_name("  2026-12-26  "), ("2026-12-26", None))
+        self.assertEqual(validate_folder_name("2026-12-26_東京旅遊"), ("2026-12-26_東京旅遊", None))
+        self.assertEqual(validate_folder_name("東京 2026"), ("東京 2026", None))
+
+        for bad in ("a/b", "a\\b", "a:b", "a*b", "a?b", 'a"b', "a<b>b", "a|b", ".", "..", "CON", "nul.txt", "bad."):
+            _, err = validate_folder_name(bad)
+            self.assertIsNotNone(err, f"Expected error for invalid name: {bad!r}")
+
+        self.assertEqual(apply_date_suffix("2026-12-26", ""), "2026-12-26")
+        self.assertEqual(apply_date_suffix("2026-12-26", "東京"), "2026-12-26_東京")
+        self.assertEqual(apply_date_suffix("2026-12-26", "_東京"), "2026-12-26_東京")
+        self.assertEqual(apply_date_suffix("2026-12-26", " 東京"), "2026-12-26 東京")
+        self.assertEqual(apply_date_suffix("2026-12-26", "-東京"), "2026-12-26-東京")
+
+    def test_custom_folder_names_copy_and_routing(self) -> None:
+        cr2 = self.sd_root / "DCIM" / "100CANON" / "IMG_0002.CR2"
+        cr2.write_bytes(_build_tiff_with_exif(datetime_original="2026:12:22 14:30:00"))
+        scan = scan_source(self.sd_root, extensions=set(DEFAULT_EXTENSIONS))
+        name_map = {"2025-08-15": "2025-08-15_活動A", "2026-12-22": "客戶專案"}
+
+        # Case 1: no top-level RAW/JPG -> <custom>/jpg and <custom>/raw
+        rows1, _ = build_destination_preview_groups(scan.files, self.dest_root, folder_name_map=name_map)
+        labels1 = [r[0] for r in rows1]
+        self.assertIn(str(Path("2025-08-15_活動A") / "jpg"), labels1)
+        self.assertIn(str(Path("客戶專案") / "jpg"), labels1)
+        self.assertIn(str(Path("客戶專案") / "raw"), labels1)
+        self.assertIn("客戶專案", labels1)
+
+        res1 = copy_media_files(
+            scan.files,
+            self.dest_root,
+            duplicate_policy="skip_same_size",
+            folder_name_map=name_map,
+        )
+        self.assertEqual((res1.copied, res1.skipped, res1.failed), (4, 0, 0))
+        self.assertTrue((self.dest_root / "2025-08-15_活動A" / "jpg" / "IMG_0001.JPG").exists())
+        self.assertTrue((self.dest_root / "客戶專案" / "jpg" / "IMG_0002.JPG").exists())
+        self.assertTrue((self.dest_root / "客戶專案" / "raw" / "IMG_0002.CR2").exists())
+        self.assertTrue((self.dest_root / "客戶專案" / "C0001.MP4").exists())
+
+        # Case 2: with top-level RAW/JPG -> <RAW|JPG>/<custom>
+        dest2 = self.root / "PHOTOS_DEST_TYPED"
+        (dest2 / "RAW").mkdir(parents=True)
+        (dest2 / "JPG").mkdir(parents=True)
+        rows2, _ = build_destination_preview_groups(scan.files, dest2, folder_name_map=name_map)
+        labels2 = [r[0] for r in rows2]
+        self.assertIn(str(Path("JPG") / "2025-08-15_活動A"), labels2)
+        self.assertIn(str(Path("RAW") / "客戶專案"), labels2)
+        self.assertIn("客戶專案", labels2)
+
+        res2 = copy_media_files(
+            scan.files,
+            dest2,
+            duplicate_policy="skip_same_size",
+            folder_name_map=name_map,
+        )
+        self.assertEqual((res2.copied, res2.skipped, res2.failed), (4, 0, 0))
+        self.assertTrue((dest2 / "JPG" / "2025-08-15_活動A" / "IMG_0001.JPG").exists())
+        self.assertTrue((dest2 / "JPG" / "客戶專案" / "IMG_0002.JPG").exists())
+        self.assertTrue((dest2 / "RAW" / "客戶專案" / "IMG_0002.CR2").exists())
+        self.assertTrue((dest2 / "客戶專案" / "C0001.MP4").exists())
 
 
 class TestDetector(unittest.TestCase):

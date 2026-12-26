@@ -26,13 +26,17 @@ from organizer import (
     CopyProgress,
     CopyResult,
     ScanResult,
+    apply_date_suffix,
     build_destination_preview_groups,
+    classify_media_type,
     copy_media_files,
     format_bytes,
     format_duration,
     format_speed,
+    resolve_folder_name,
     resolve_target_folder,
     scan_source,
+    validate_folder_name,
 )
 from updater import (
     ReleaseInfo,
@@ -172,6 +176,88 @@ def _is_subpath(child: Path, parent: Path) -> bool:
         return False
 
 
+class _RenameFolderDialog(tk.Toplevel):
+    """Compact modal dialog allowing the user to rename a single date folder."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        date_str: str,
+        current_name: str,
+        palette: ThemePalette,
+        icon_path: Path | None = None,
+    ) -> None:
+        super().__init__(master)
+        self.date_str = date_str
+        self.result: str | None = None
+
+        self.title("更改資料夾名稱")
+        self.resizable(False, False)
+        self.transient(master)
+        self.grab_set()
+        if icon_path and icon_path.exists() and sys.platform == "win32":
+            try:
+                self.iconbitmap(default=str(icon_path))
+            except tk.TclError:
+                pass
+
+        self.configure(background=palette.bg)
+        self._name_var = tk.StringVar(value=current_name)
+        self._err_var = tk.StringVar(value="")
+
+        frame = ttk.Frame(self, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text=f"原拍攝日期：{date_str}", style="Bold.TLabel").pack(anchor="w")
+        ttk.Label(
+            frame,
+            text="可直接改名，或在日期後面加上活動名稱／備註：",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(2, 8))
+
+        self._entry = ttk.Entry(frame, textvariable=self._name_var, width=38)
+        self._entry.pack(fill="x")
+        self._entry.focus_set()
+        self._entry.icursor("end")
+
+        self._err_label = ttk.Label(frame, textvariable=self._err_var, style="Warn.TLabel")
+        self._err_label.pack(anchor="w", pady=(6, 0))
+
+        btn_row = ttk.Frame(frame)
+        btn_row.pack(fill="x", pady=(12, 0))
+        ttk.Button(btn_row, text="恢復預設", command=self._on_reset).pack(side="left")
+        ttk.Button(btn_row, text="取消", width=9, command=self._on_cancel).pack(side="right")
+        ttk.Button(btn_row, text="確定", width=9, command=self._on_ok).pack(side="right", padx=(0, 8))
+
+        self.bind("<Return>", lambda _e: self._on_ok())
+        self.bind("<Escape>", lambda _e: self._on_cancel())
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+        apply_windows_titlebar_theme(self, palette.is_dark)
+
+        self.update_idletasks()
+        w = max(360, frame.winfo_reqwidth())
+        h = frame.winfo_reqheight()
+        px = master.winfo_rootx() + max(0, (master.winfo_width() - w) // 2)
+        py = master.winfo_rooty() + max(0, (master.winfo_height() - h) // 2)
+        self.geometry(f"{w}x{h}+{px}+{py}")
+
+    def _on_reset(self) -> None:
+        self.result = ""
+        self.destroy()
+
+    def _on_cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+    def _on_ok(self) -> None:
+        cleaned, err = validate_folder_name(self._name_var.get())
+        if err:
+            self._err_var.set(err)
+            return
+        self.result = cleaned
+        self.destroy()
+
+
 class ImportDialog(tk.Toplevel):
     """Confirmation, destination picker, and progress dialog for importing an SD card."""
 
@@ -203,6 +289,10 @@ class ImportDialog(tk.Toplevel):
         self._progress_lock = threading.Lock()
         self._pending_progress: CopyProgress | None = None
         self._progress_scheduled = False
+        self._custom_date_names: dict[str, str] = {}
+        self._tree_item_dates: dict[str, list[str]] = {}
+        self._suppress_name_trace = False
+        self._folder_name_error: str | None = None
 
         display_name = f"{source_path} ({source_label})" if source_label else str(source_path)
         self.title(f"SD 卡檔案分類匯入 - {display_name}")
@@ -219,14 +309,21 @@ class ImportDialog(tk.Toplevel):
         self.transfer_detail_var = tk.StringVar(value="")
         self.summary_var = tk.StringVar(value="")
         self.preview_var = tk.StringVar(value="")
+        self.folder_name_var = tk.StringVar(value="")
+        self.multi_name_mode_var = tk.StringVar(value="各日期後方加上")
+        self.folder_hint_var = tk.StringVar(
+            value="預設為拍攝日期，可直接修改名稱或在後方加上備註"
+        )
 
         self._build_ui(display_name)
         self.apply_theme(self._palette)
         self.scroll_frame.bind_mousewheel(self)
         self.target_var.trace_add("write", lambda *_: self._refresh_confirm_state())
+        self.folder_name_var.trace_add("write", lambda *_: self._on_folder_name_changed())
+        self.multi_name_mode_var.trace_add("write", lambda *_: self._on_folder_name_changed())
         self.protocol("WM_DELETE_WINDOW", self._on_close_requested)
 
-        _fit_and_center_window(self, self.scroll_frame.content, min_w=640, min_h=540)
+        _fit_and_center_window(self, self.scroll_frame.content, min_w=640, min_h=600)
         _bring_to_front(self)
         self._start_scan()
 
@@ -301,6 +398,35 @@ class ImportDialog(tk.Toplevel):
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", self._on_tree_double_click)
+
+        # Custom folder naming (optional; defaults to shooting date YYYY-MM-DD)
+        name_group = ttk.LabelFrame(container, text="自訂資料夾名稱（預設為拍攝日期）", padding=8)
+        name_group.pack(fill="x", pady=(0, 10))
+
+        self._name_row = ttk.Frame(name_group)
+        self._name_row.pack(fill="x")
+        self.multi_name_mode_combo = ttk.Combobox(
+            self._name_row,
+            textvariable=self.multi_name_mode_var,
+            values=["各日期後方加上", "合併為單一資料夾"],
+            state="readonly",
+            width=16,
+        )
+        self.folder_name_entry = ttk.Entry(self._name_row, textvariable=self.folder_name_var)
+        self.folder_name_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.reset_folder_name_btn = ttk.Button(
+            self._name_row, text="恢復預設", width=10, command=self._reset_folder_names
+        )
+        self.reset_folder_name_btn.pack(side="right")
+
+        self.folder_hint_label = ttk.Label(
+            name_group,
+            textvariable=self.folder_hint_var,
+            style="Muted.TLabel",
+            justify="left",
+        )
+        self.folder_hint_label.pack(anchor="w", pady=(4, 0))
 
         # Destination picker
         dest_group = ttk.LabelFrame(container, text="新建日期資料夾要放到哪裡：", padding=10)
@@ -349,6 +475,7 @@ class ImportDialog(tk.Toplevel):
                 self.status_label,
                 self.transfer_detail_label,
                 self.summary_label,
+                self.folder_hint_label,
                 self.preview_label,
             ):
                 lbl.configure(wraplength=wrap)
@@ -422,6 +549,120 @@ class ImportDialog(tk.Toplevel):
             return
 
         self.status_var.set("掃描完成，請確認日期資料夾並選擇存放位置。")
+        self._custom_date_names.clear()
+        self._suppress_name_trace = True
+        try:
+            if len(result.groups) == 1:
+                if self.multi_name_mode_combo.winfo_manager():
+                    self.multi_name_mode_combo.pack_forget()
+                self.folder_name_var.set(result.groups[0].date_str)
+            else:
+                if not self.multi_name_mode_combo.winfo_manager():
+                    self.multi_name_mode_combo.pack(
+                        side="left", padx=(0, 8), before=self.folder_name_entry
+                    )
+                self.multi_name_mode_var.set("各日期後方加上")
+                self.folder_name_var.set("")
+        finally:
+            self._suppress_name_trace = False
+        self._refresh_confirm_state()
+
+    def _on_folder_name_changed(self) -> None:
+        if self._suppress_name_trace or self._phase != "confirm":
+            return
+        self._refresh_confirm_state()
+
+    def _reset_folder_names(self) -> None:
+        if self._phase != "confirm" or not self._scan_result:
+            return
+        self._custom_date_names.clear()
+        self._suppress_name_trace = True
+        try:
+            if len(self._scan_result.groups) == 1:
+                self.folder_name_var.set(self._scan_result.groups[0].date_str)
+            else:
+                self.multi_name_mode_var.set("各日期後方加上")
+                self.folder_name_var.set("")
+        finally:
+            self._suppress_name_trace = False
+        self._refresh_confirm_state()
+
+    def _build_folder_name_map(self) -> tuple[dict[str, str], str | None]:
+        """Compute ``{date_str: custom_folder_name}`` from current UI inputs."""
+        if not self._scan_result or not self._scan_result.groups:
+            return {}, None
+
+        groups = self._scan_result.groups
+        if len(groups) == 1:
+            date_str = groups[0].date_str
+            raw = self.folder_name_var.get()
+            if not raw.strip():
+                return {}, None
+            cleaned, err = validate_folder_name(raw)
+            if err:
+                return {}, err
+            return ({date_str: cleaned} if cleaned != date_str else {}), None
+
+        mapping: dict[str, str] = {}
+        mode = self.multi_name_mode_var.get()
+        raw = self.folder_name_var.get()
+        if mode == "合併為單一資料夾" and raw.strip():
+            cleaned, err = validate_folder_name(raw)
+            if err:
+                return {}, err
+            for g in groups:
+                mapping[g.date_str] = cleaned
+        elif raw.strip():
+            for g in groups:
+                candidate = apply_date_suffix(g.date_str, raw)
+                cleaned, err = validate_folder_name(candidate)
+                if err:
+                    return {}, err
+                mapping[g.date_str] = cleaned
+
+        for date_str, override in self._custom_date_names.items():
+            cleaned, err = validate_folder_name(override)
+            if err:
+                return {}, err
+            if cleaned and cleaned != date_str:
+                mapping[date_str] = cleaned
+
+        return mapping, None
+
+    def _on_tree_double_click(self, event: tk.Event) -> None:
+        if self._phase != "confirm" or not self._scan_result or not self._scan_result.groups:
+            return
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        dates = self._tree_item_dates.get(iid) or []
+        if len(dates) != 1:
+            return
+        date_str = dates[0]
+        current_map, _ = self._build_folder_name_map()
+        current_name = resolve_folder_name(date_str, current_map)
+
+        dlg = _RenameFolderDialog(
+            self,
+            date_str=date_str,
+            current_name=current_name,
+            palette=self._palette,
+        )
+        self.wait_window(dlg)
+        if dlg.result is None:
+            return
+
+        if len(self._scan_result.groups) == 1:
+            self._suppress_name_trace = True
+            try:
+                self.folder_name_var.set(dlg.result or date_str)
+            finally:
+                self._suppress_name_trace = False
+        else:
+            if not dlg.result or dlg.result == date_str:
+                self._custom_date_names.pop(date_str, None)
+            else:
+                self._custom_date_names[date_str] = dlg.result
         self._refresh_confirm_state()
 
     def _browse_target(self) -> None:
@@ -443,18 +684,55 @@ class ImportDialog(tk.Toplevel):
         target_path = Path(target_str) if target_str else None
         has_files = self._scan_result is not None and len(self._scan_result.files) > 0
 
+        folder_map, name_err = self._build_folder_name_map()
+        self._folder_name_error = name_err
+
+        if name_err:
+            self.folder_hint_var.set(f"名稱無效：{name_err}")
+            self.folder_hint_label.configure(style="Warn.TLabel")
+        elif self._scan_result and len(self._scan_result.groups) > 1:
+            if self.multi_name_mode_var.get() == "合併為單一資料夾":
+                self.folder_hint_var.set(
+                    "輸入名稱將所有檔案合併至同一資料夾；也可雙擊上方清單單獨改名"
+                )
+            else:
+                self.folder_hint_var.set(
+                    "輸入後會加在每個日期後方（例如「東京」→ YYYY-MM-DD_東京）；也可雙擊上方清單單獨改名"
+                )
+            self.folder_hint_label.configure(style="Muted.TLabel")
+        else:
+            self.folder_hint_var.set(
+                "可直接改名或在日期後方加上備註；清空則保留原拍攝日期"
+            )
+            self.folder_hint_label.configure(style="Muted.TLabel")
+
+        self._tree_item_dates.clear()
         if has_files and self._scan_result is not None:
             preview_rows, type_folders = build_destination_preview_groups(
-                self._scan_result.files, target_path
+                self._scan_result.files, target_path, folder_name_map=folder_map
             )
+            label_to_dates: dict[str, set[str]] = {}
+            for media in self._scan_result.files:
+                fname = resolve_folder_name(media.date_str, folder_map)
+                mtype = classify_media_type(media.source_path)
+                if mtype in ("RAW", "JPG"):
+                    if mtype in type_folders:
+                        lbl = str(Path(type_folders[mtype].name) / fname)
+                    else:
+                        lbl = str(Path(fname) / mtype.lower())
+                else:
+                    lbl = fname
+                label_to_dates.setdefault(lbl, set()).add(media.date_str)
+
             for item in self.tree.get_children():
                 self.tree.delete(item)
             for folder_label, count, group_bytes in preview_rows:
-                self.tree.insert(
+                iid = self.tree.insert(
                     "",
                     "end",
                     values=(folder_label, f"{count} 個", format_bytes(group_bytes)),
                 )
+                self._tree_item_dates[iid] = sorted(label_to_dates.get(folder_label, set()))
 
             total_size_str = format_bytes(self._scan_result.total_bytes)
             summary = (
@@ -471,7 +749,9 @@ class ImportDialog(tk.Toplevel):
             if target_path is not None and self._scan_result.files:
                 sample_file = self._scan_result.files[0]
                 sample_dest = (
-                    resolve_target_folder(sample_file, target_path, type_folders)
+                    resolve_target_folder(
+                        sample_file, target_path, type_folders, folder_name_map=folder_map
+                    )
                     / sample_file.source_path.name
                 )
                 self.preview_var.set(f"範例路徑：{sample_dest}")
@@ -482,7 +762,7 @@ class ImportDialog(tk.Toplevel):
         else:
             self.preview_var.set("請先選擇或輸入目標資料夾路徑")
 
-        if has_files and target_str:
+        if has_files and target_str and not name_err:
             self.primary_btn.configure(state="normal")
         else:
             self.primary_btn.configure(state="disabled")
@@ -523,6 +803,11 @@ class ImportDialog(tk.Toplevel):
             messagebox.showerror("無效的目標位置", "選擇的路徑不是資料夾。", parent=self)
             return
 
+        folder_map, name_err = self._build_folder_name_map()
+        if name_err:
+            messagebox.showwarning("資料夾名稱無效", name_err, parent=self)
+            return
+
         # Save remembered target location
         self.config_obj.remember_last_target = bool(self.remember_var.get())
         if self.config_obj.remember_last_target:
@@ -538,6 +823,9 @@ class ImportDialog(tk.Toplevel):
         self._phase = "copying"
         self._cancel_event.clear()
 
+        self.folder_name_entry.configure(state="disabled")
+        self.reset_folder_name_btn.configure(state="disabled")
+        self.multi_name_mode_combo.configure(state="disabled")
         self.target_entry.configure(state="disabled")
         self.browse_btn.configure(state="disabled")
         self.remember_chk.configure(state="disabled")
@@ -574,6 +862,7 @@ class ImportDialog(tk.Toplevel):
                 duplicate_policy=policy,
                 cancel_event=self._cancel_event,
                 on_progress=_on_progress,
+                folder_name_map=folder_map,
             )
             self._safe_after(lambda r=result: self._on_copy_finished(r))
 
