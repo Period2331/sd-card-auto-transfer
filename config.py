@@ -47,7 +47,7 @@ DEFAULT_EXTENSIONS: list[str] = [
 
 VALID_DUPLICATE_POLICIES: tuple[str, ...] = ("skip_same_size", "rename", "overwrite")
 
-APP_VERSION = "v1.2.0"
+APP_VERSION = "v1.2.1"
 GITHUB_REPO = "Period2331/sd-card-auto-transfer"
 
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"

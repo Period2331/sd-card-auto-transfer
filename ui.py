@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -1098,3 +1099,814 @@ class UpdateDialog(tk.Toplevel):
             except Exception:
                 pass
         self.destroy()
+
+
+def _draw_rounded_rect(
+    canvas: tk.Canvas,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    r: float,
+    **kwargs,
+) -> int:
+    """Draw a crisp rounded rectangle with true circular-arc corners."""
+    import math
+
+    r = max(0.0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    if r <= 0.5:
+        return canvas.create_rectangle(x1, y1, x2, y2, **kwargs)
+    steps = 6
+    pts: list[float] = []
+    # Corners: (cx, cy, start_deg) clockwise from top-right
+    corners = [
+        (x2 - r, y1 + r, -90),
+        (x2 - r, y2 - r, 0),
+        (x1 + r, y2 - r, 90),
+        (x1 + r, y1 + r, 180),
+    ]
+    for cx, cy, start_deg in corners:
+        for i in range(steps + 1):
+            ang = math.radians(start_deg + (90.0 * i / steps))
+            pts.append(cx + r * math.cos(ang))
+            pts.append(cy + r * math.sin(ang))
+    return canvas.create_polygon(pts, smooth=False, **kwargs)
+
+
+def _draw_vector_icon(canvas: tk.Canvas, icon: str, cx: float, cy: float, color: str) -> None:
+    """Draw a minimal crisp vector icon centered at (cx, cy) (~14x14 px)."""
+    if icon == "scan":
+        # Magnifying glass
+        canvas.create_oval(cx - 5.5, cy - 5.5, cx + 2.5, cy + 2.5, outline=color, width=1.8)
+        canvas.create_line(cx + 1.5, cy + 1.5, cx + 6, cy + 6, fill=color, width=2.0, capstyle="round")
+    elif icon == "folder":
+        # Minimal folder outline
+        pts = [
+            cx - 6.5, cy - 3.5,
+            cx - 6.5, cy + 4.5,
+            cx + 6.5, cy + 4.5,
+            cx + 6.5, cy - 2.5,
+            cx + 0.5, cy - 2.5,
+            cx - 1.2, cy - 4.8,
+            cx - 6.5, cy - 4.8,
+        ]
+        canvas.create_polygon(pts, outline=color, fill="", width=1.5, joinstyle="round")
+    elif icon == "pause":
+        canvas.create_line(cx - 2.5, cy - 4.5, cx - 2.5, cy + 4.5, fill=color, width=2.4, capstyle="round")
+        canvas.create_line(cx + 2.5, cy - 4.5, cx + 2.5, cy + 4.5, fill=color, width=2.4, capstyle="round")
+    elif icon == "play":
+        canvas.create_polygon(
+            cx - 3.5, cy - 5.0,
+            cx - 3.5, cy + 5.0,
+            cx + 5.0, cy,
+            fill=color,
+            outline=color,
+            joinstyle="round",
+        )
+    elif icon == "settings":
+        # Clean sliders icon (macOS Control Center / Preferences style)
+        canvas.create_line(cx - 6, cy - 3.5, cx + 6, cy - 3.5, fill=color, width=1.5, capstyle="round")
+        canvas.create_oval(cx - 4.2, cy - 5.8, cx - 0.2, cy - 1.2, fill=color, outline=color)
+        canvas.create_line(cx - 6, cy + 3.5, cx + 6, cy + 3.5, fill=color, width=1.5, capstyle="round")
+        canvas.create_oval(cx + 0.8, cy + 1.2, cx + 4.8, cy + 5.8, fill=color, outline=color)
+    elif icon == "update":
+        # Circular refresh arrow
+        canvas.create_arc(
+            cx - 5.2, cy - 5.2, cx + 5.2, cy + 5.2,
+            start=40, extent=280, style="arc", outline=color, width=1.7,
+        )
+        canvas.create_polygon(
+            cx + 2.0, cy - 6.0,
+            cx + 6.4, cy - 3.8,
+            cx + 2.8, cy - 1.6,
+            fill=color, outline=color,
+        )
+    elif icon == "log":
+        # Minimal document icon
+        canvas.create_rectangle(cx - 4.8, cy - 5.8, cx + 4.8, cy + 5.8, outline=color, width=1.4)
+        canvas.create_line(cx - 2.6, cy - 2.3, cx + 2.6, cy - 2.3, fill=color, width=1.3, capstyle="round")
+        canvas.create_line(cx - 2.6, cy + 0.5, cx + 2.6, cy + 0.5, fill=color, width=1.3, capstyle="round")
+        canvas.create_line(cx - 2.6, cy + 3.3, cx + 0.8, cy + 3.3, fill=color, width=1.3, capstyle="round")
+    elif icon == "quit":
+        # Power symbol
+        canvas.create_arc(
+            cx - 4.8, cy - 4.5, cx + 4.8, cy + 5.1,
+            start=125, extent=290, style="arc", outline=color, width=1.6,
+        )
+        canvas.create_line(cx, cy - 6.0, cx, cy - 0.8, fill=color, width=1.8, capstyle="round")
+
+
+class _AppIconBadge(tk.Canvas):
+    """40x40 rounded blue badge displaying a crisp white vector SD card."""
+
+    def __init__(self, master: tk.Misc, size: int = 44) -> None:
+        super().__init__(
+            master,
+            width=size,
+            height=size,
+            highlightthickness=0,
+            bd=0,
+        )
+        self._size = size
+        self._parent_bg = "#1C1C1E"
+        self._accent = "#0A84FF"
+        self._accent_top = "#2E96FF"
+        self._redraw()
+
+    def set_colors(self, parent_bg: str, accent: str, accent_top: str) -> None:
+        self._parent_bg = parent_bg
+        self._accent = accent
+        self._accent_top = accent_top
+        self.configure(background=parent_bg)
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        s = self._size
+        _draw_rounded_rect(self, 1, 1, s - 1, s - 1, 11, fill=self._accent, outline="")
+        # Subtle SD card body silhouette (beveled top-right corner)
+        cx, cy = s / 2.0, s / 2.0
+        pts = [
+            cx - 9, cy - 11.5,
+            cx + 3.5, cy - 11.5,
+            cx + 9.5, cy - 5.5,
+            cx + 9.5, cy + 11.5,
+            cx - 9, cy + 11.5,
+        ]
+        self.create_polygon(pts, fill="#FFFFFF", outline="#FFFFFF", width=1.5, joinstyle="round")
+        # Gold/blue pin strips near top of SD card
+        for dx in (-4.8, -1.0, 2.8):
+            self.create_line(
+                cx + dx, cy - 8.2, cx + dx, cy - 2.8,
+                fill=self._accent, width=2.0, capstyle="round",
+            )
+        # Subtle bottom accent bar
+        self.create_line(
+            cx - 5.0, cy + 5.8, cx + 5.5, cy + 5.8,
+            fill="#C7E0FF", width=1.8, capstyle="round",
+        )
+
+
+class _StatusPill(tk.Canvas):
+    """Compact rounded capsule showing live monitoring or paused state."""
+
+    def __init__(self, master: tk.Misc, text: str = "監聽中", font=None) -> None:
+        self._font = font or APP_FONT_SMALL
+        self._tkfont = tkfont.Font(root=master, font=self._font)
+        self._text = text
+        self._height = 26
+        super().__init__(
+            master,
+            width=self._calc_width(),
+            height=self._height,
+            highlightthickness=0,
+            bd=0,
+        )
+        self._parent_bg = "#1C1C1E"
+        self._bg = "#143322"
+        self._border = "#1E4D33"
+        self._fg = "#4ADE80"
+        self._redraw()
+
+    def _calc_width(self) -> int:
+        tw = self._tkfont.measure(self._text)
+        return max(68, tw + 34)
+
+    def set_state(self, text: str, bg: str, border: str, fg: str, parent_bg: str) -> None:
+        self._text = text
+        self._bg = bg
+        self._border = border
+        self._fg = fg
+        self._parent_bg = parent_bg
+        self.configure(background=parent_bg, width=self._calc_width())
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        w = max(int(self.cget("width")), self.winfo_width())
+        h = self._height
+        _draw_rounded_rect(
+            self, 0.8, 0.8, w - 0.8, h - 0.8, h / 2.0,
+            fill=self._bg, outline=self._border, width=1.0,
+        )
+        dot_x = 14
+        dot_y = h / 2.0
+        self.create_oval(dot_x - 3.5, dot_y - 3.5, dot_x + 3.5, dot_y + 3.5, fill=self._fg, outline="")
+        self.create_text(
+            dot_x + 9, dot_y,
+            text=self._text,
+            fill=self._fg,
+            font=self._font,
+            anchor="w",
+        )
+
+
+class _RoundedButton(tk.Canvas):
+    """Canvas-based rounded button with optional crisp vector icon and hover/press states."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        text: str,
+        command: Callable[[], None],
+        *,
+        height: int = 40,
+        radius: int = 10,
+        variant: str = "secondary",
+        icon: str = "",
+        font=None,
+        min_width: int = 0,
+        align: str = "center",
+    ) -> None:
+        self._text = text
+        self._command = command
+        self._height = height
+        self._radius = radius
+        self._variant = variant
+        self._icon = icon
+        self._font = font or APP_FONT
+        self._tkfont = tkfont.Font(root=master, font=self._font)
+        self._align = align
+        self._hovered = False
+        self._pressed = False
+        self._colors = {
+            "parent_bg": "#1C1C1E",
+            "bg": "#2C2C2F",
+            "hover_bg": "#38383C",
+            "press_bg": "#444448",
+            "border": "#3E3E42",
+            "fg": "#F5F5F7",
+            "hover_fg": "#F5F5F7",
+        }
+
+        calc_w = max(min_width, self._measure_content_width() + 28)
+        super().__init__(
+            master,
+            width=calc_w,
+            height=height,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self._redraw()
+
+    def _measure_content_width(self) -> int:
+        tw = self._tkfont.measure(self._text)
+        iw = 20 if self._icon else 0
+        return tw + iw
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self._redraw()
+
+    def set_icon(self, icon: str) -> None:
+        self._icon = icon
+        self._redraw()
+
+    def set_colors(
+        self,
+        *,
+        parent_bg: str,
+        bg: str,
+        hover_bg: str,
+        press_bg: str,
+        border: str,
+        fg: str,
+        hover_fg: str | None = None,
+    ) -> None:
+        self._colors = {
+            "parent_bg": parent_bg,
+            "bg": bg,
+            "hover_bg": hover_bg,
+            "press_bg": press_bg,
+            "border": border,
+            "fg": fg,
+            "hover_fg": hover_fg if hover_fg is not None else fg,
+        }
+        self.configure(background=parent_bg)
+        self._redraw()
+
+    def _on_enter(self, _e: tk.Event) -> None:
+        self._hovered = True
+        self._redraw()
+
+    def _on_leave(self, _e: tk.Event) -> None:
+        self._hovered = False
+        self._pressed = False
+        self._redraw()
+
+    def _on_press(self, _e: tk.Event) -> None:
+        self._pressed = True
+        self._redraw()
+
+    def _on_release(self, e: tk.Event) -> None:
+        was_pressed = self._pressed
+        self._pressed = False
+        inside = 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height()
+        self._redraw()
+        if was_pressed and inside:
+            self._command()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w <= 2 or h <= 2:
+            w = int(self.cget("width"))
+            h = self._height
+
+        c = self._colors
+        if self._pressed:
+            fill = c["press_bg"]
+            fg = c["hover_fg"]
+        elif self._hovered:
+            fill = c["hover_bg"]
+            fg = c["hover_fg"]
+        else:
+            fill = c["bg"]
+            fg = c["fg"]
+
+        is_ghost = self._variant in ("ghost", "danger_ghost")
+        if is_ghost:
+            if self._hovered or self._pressed:
+                _draw_rounded_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=fill, outline="")
+        else:
+            outline = c["border"] if self._variant == "secondary" else ""
+            _draw_rounded_rect(
+                self, 0.8, 0.8, w - 0.8, h - 0.8, self._radius,
+                fill=fill, outline=outline, width=1.0 if outline else 0.0,
+            )
+
+        content_w = self._measure_content_width()
+        cy = h / 2.0
+        if self._align == "left":
+            start_x = 12.0
+        elif self._align == "right":
+            start_x = max(8.0, w - content_w - 12.0)
+        else:
+            start_x = (w - content_w) / 2.0
+
+        if self._icon:
+            _draw_vector_icon(self, self._icon, start_x + 7.0, cy, fg)
+            text_x = start_x + 21.0
+        else:
+            text_x = start_x
+
+        self.create_text(text_x, cy, text=self._text, fill=fg, font=self._font, anchor="w")
+
+
+class _RoundedCard(tk.Canvas):
+    """Rounded card surface wrapping an interior tk.Frame."""
+
+    def __init__(self, master: tk.Misc, radius: int = 12, pad_x: int = 14, pad_y: int = 12) -> None:
+        super().__init__(master, highlightthickness=0, bd=0, height=80)
+        self._radius = radius
+        self._pad_x = pad_x
+        self._pad_y = pad_y
+        self._parent_bg = "#1C1C1E"
+        self._bg = "#262629"
+        self._border = "#38383C"
+
+        self.body = tk.Frame(self, background=self._bg, bd=0, highlightthickness=0)
+        self._win_id = self.create_window(pad_x, pad_y, window=self.body, anchor="nw")
+
+        self.bind("<Configure>", self._sync_layout)
+        self.body.bind("<Configure>", self._sync_height)
+
+    def set_colors(self, parent_bg: str, bg: str, border: str) -> None:
+        self._parent_bg = parent_bg
+        self._bg = bg
+        self._border = border
+        self.configure(background=parent_bg)
+        self.body.configure(background=bg)
+        self._redraw()
+
+    def sync_height(self) -> int:
+        """Synchronously measure interior frame and update canvas height."""
+        self.body.update_idletasks()
+        req_h = self.body.winfo_reqheight() + self._pad_y * 2
+        if int(float(self.cget("height"))) != req_h:
+            self.configure(height=req_h)
+        self._redraw()
+        return req_h
+
+    def _sync_layout(self, event: tk.Event) -> None:
+        inner_w = max(40, event.width - self._pad_x * 2)
+        self.itemconfigure(self._win_id, width=inner_w)
+        self.sync_height()
+
+    def _sync_height(self, _event: tk.Event | None = None) -> None:
+        req_h = self.body.winfo_reqheight() + self._pad_y * 2
+        if abs(int(float(self.cget("height"))) - req_h) > 1:
+            self.configure(height=req_h)
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("bg_rect")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w <= 2 or h <= 2:
+            return
+        rect_id = _draw_rounded_rect(
+            self, 0.8, 0.8, w - 0.8, h - 0.8, self._radius,
+            fill=self._bg, outline=self._border, width=1.0, tags=("bg_rect",),
+        )
+        self.tag_lower(rect_id)
+
+
+def _shorten_path_display(path_str: str, max_len: int = 44) -> str:
+    """Middle-truncate long folder paths cleanly for display inside the status card."""
+    text = path_str.strip()
+    if len(text) <= max_len:
+        return text
+    head_len = max(12, (max_len - 1) // 2 - 2)
+    tail_len = max_len - 1 - head_len
+    return f"{text[:head_len]}…{text[-tail_len:]}"
+
+
+class MacControlPanel(tk.Frame):
+    """Modern Apple-inspired control panel window for macOS (dark & light adaptive)."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        version: str = APP_VERSION,
+        target_dir: str = "",
+        paused: bool = False,
+        palette: ThemePalette | None = None,
+        on_manual_scan: Callable[[], None],
+        on_open_last_target: Callable[[], None],
+        on_toggle_pause: Callable[[], None],
+        on_open_settings: Callable[[], None],
+        on_check_update: Callable[[], None],
+        on_open_log: Callable[[], None],
+        on_quit: Callable[[], None],
+    ) -> None:
+        super().__init__(master, bd=0, highlightthickness=0)
+        self._version = version
+        self._target_dir = target_dir.strip()
+        self._paused = paused
+        self._palette = palette or (DARK_PALETTE if is_system_dark_mode() else LIGHT_PALETTE)
+        self._on_toggle_pause = on_toggle_pause
+
+        self._build_ui(
+            on_manual_scan=on_manual_scan,
+            on_open_last_target=on_open_last_target,
+            on_toggle_pause=on_toggle_pause,
+            on_open_settings=on_open_settings,
+            on_check_update=on_check_update,
+            on_open_log=on_open_log,
+            on_quit=on_quit,
+        )
+        self.apply_theme(self._palette)
+
+    def _build_ui(
+        self,
+        *,
+        on_manual_scan: Callable[[], None],
+        on_open_last_target: Callable[[], None],
+        on_toggle_pause: Callable[[], None],
+        on_open_settings: Callable[[], None],
+        on_check_update: Callable[[], None],
+        on_open_log: Callable[[], None],
+        on_quit: Callable[[], None],
+    ) -> None:
+        outer = tk.Frame(self, bd=0, highlightthickness=0, padx=20, pady=18)
+        outer.pack(fill="both", expand=True)
+        self._outer = outer
+
+        # 1. Header row: App icon badge + title/version + status pill
+        header = tk.Frame(outer, bd=0, highlightthickness=0)
+        header.pack(fill="x", pady=(0, 14))
+        self._header = header
+
+        self._icon_badge = _AppIconBadge(header, size=44)
+        self._icon_badge.pack(side="left", padx=(0, 12))
+
+        title_col = tk.Frame(header, bd=0, highlightthickness=0)
+        title_col.pack(side="left", fill="x", expand=True)
+        self._title_col = title_col
+
+        self._title_lbl = tk.Label(
+            title_col,
+            text="SD 卡自動分類小工具",
+            font=APP_FONT_TITLE,
+            anchor="w",
+        )
+        self._title_lbl.pack(anchor="w")
+
+        self._subtitle_lbl = tk.Label(
+            title_col,
+            text=f"{self._version}  ·  插入 SD 卡自動分類備份",
+            font=APP_FONT_SMALL,
+            anchor="w",
+        )
+        self._subtitle_lbl.pack(anchor="w", pady=(1, 0))
+
+        self._status_pill = _StatusPill(header, text="監聽中", font=APP_FONT_SMALL)
+        self._status_pill.pack(side="right", anchor="n", pady=(4, 0))
+
+        # 2. Info Card: Live status description + default destination folder
+        self._card = _RoundedCard(outer, radius=12, pad_x=14, pad_y=12)
+        self._card.pack(fill="x", pady=(0, 14))
+
+        self._card_status_lbl = tk.Label(
+            self._card.body,
+            text="",
+            font=APP_FONT_SMALL,
+            anchor="w",
+            justify="left",
+            wraplength=460,
+        )
+        self._card_status_lbl.pack(fill="x", anchor="w")
+
+        self._card_divider = tk.Frame(self._card.body, height=1, bd=0, highlightthickness=0)
+        self._card_divider.pack(fill="x", pady=10)
+
+        self._target_caption_lbl = tk.Label(
+            self._card.body,
+            text="預設目標資料夾",
+            font=APP_FONT_SMALL,
+            anchor="w",
+        )
+        self._target_caption_lbl.pack(anchor="w")
+
+        self._target_value_lbl = tk.Label(
+            self._card.body,
+            text="",
+            font=APP_FONT_BOLD,
+            anchor="w",
+            justify="left",
+            wraplength=460,
+        )
+        self._target_value_lbl.pack(fill="x", anchor="w", pady=(2, 0))
+
+        # 3. Primary CTA button
+        self._scan_btn = _RoundedButton(
+            outer,
+            text="手動掃描資料夾...",
+            command=on_manual_scan,
+            height=42,
+            radius=10,
+            variant="primary",
+            icon="scan",
+            font=APP_FONT_BOLD,
+        )
+        self._scan_btn.pack(fill="x", pady=(0, 10))
+
+        # 4. Secondary Quick Actions 2x2 Grid
+        grid = tk.Frame(outer, bd=0, highlightthickness=0)
+        grid.pack(fill="x", pady=(0, 14))
+        grid.columnconfigure(0, weight=1, uniform="mac_act")
+        grid.columnconfigure(1, weight=1, uniform="mac_act")
+        self._grid = grid
+
+        self._open_target_btn = _RoundedButton(
+            grid,
+            text="開啟目標資料夾",
+            command=on_open_last_target,
+            height=40,
+            radius=10,
+            variant="secondary",
+            icon="folder",
+            font=APP_FONT,
+            min_width=176,
+        )
+        self._open_target_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 8))
+
+        self._pause_btn = _RoundedButton(
+            grid,
+            text="暫停自動偵測",
+            command=on_toggle_pause,
+            height=40,
+            radius=10,
+            variant="secondary",
+            icon="pause",
+            font=APP_FONT,
+            min_width=176,
+        )
+        self._pause_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 8))
+
+        self._settings_btn = _RoundedButton(
+            grid,
+            text="偏好設定...",
+            command=on_open_settings,
+            height=40,
+            radius=10,
+            variant="secondary",
+            icon="settings",
+            font=APP_FONT,
+            min_width=176,
+        )
+        self._settings_btn.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+
+        self._update_btn = _RoundedButton(
+            grid,
+            text="檢查更新...",
+            command=on_check_update,
+            height=40,
+            radius=10,
+            variant="secondary",
+            icon="update",
+            font=APP_FONT,
+            min_width=176,
+        )
+        self._update_btn.grid(row=1, column=1, sticky="ew", padx=(4, 0))
+
+        # 5. Footer Utility Row
+        self._footer_sep = tk.Frame(outer, height=1, bd=0, highlightthickness=0)
+        self._footer_sep.pack(fill="x", pady=(0, 10))
+
+        footer = tk.Frame(outer, bd=0, highlightthickness=0)
+        footer.pack(fill="x")
+        self._footer = footer
+
+        self._log_btn = _RoundedButton(
+            footer,
+            text="開啟紀錄檔",
+            command=on_open_log,
+            height=30,
+            radius=8,
+            variant="ghost",
+            icon="log",
+            font=APP_FONT_SMALL,
+            align="left",
+        )
+        self._log_btn.pack(side="left")
+
+        self._quit_btn = _RoundedButton(
+            footer,
+            text="結束程式",
+            command=on_quit,
+            height=30,
+            radius=8,
+            variant="danger_ghost",
+            icon="quit",
+            font=APP_FONT_SMALL,
+            align="right",
+        )
+        self._quit_btn.pack(side="right")
+
+        self._refresh_target_text()
+        self._refresh_paused_state()
+
+    def _refresh_target_text(self) -> None:
+        if self._target_dir:
+            self._target_value_lbl.configure(text=_shorten_path_display(self._target_dir))
+        else:
+            self._target_value_lbl.configure(text="尚未設定（可於偏好設定或首次匯入時指定）")
+
+    def _refresh_paused_state(self) -> None:
+        dark = self._palette.is_dark
+        win_bg = "#1C1C1E" if dark else "#F5F5F7"
+        if self._paused:
+            self._card_status_lbl.configure(text="自動偵測已暫停，插卡時不會自動彈出視窗")
+            self._pause_btn.set_text("恢復自動偵測")
+            self._pause_btn.set_icon("play")
+            self._status_pill.set_state(
+                "已暫停",
+                bg="#3A2B12" if dark else "#FEF3C7",
+                border="#5C4318" if dark else "#FDE68A",
+                fg="#FBBF24" if dark else "#B45309",
+                parent_bg=win_bg,
+            )
+        else:
+            self._card_status_lbl.configure(text="正在背景監聽 SD 卡，插卡即自動跳出匯入視窗")
+            self._pause_btn.set_text("暫停自動偵測")
+            self._pause_btn.set_icon("pause")
+            self._status_pill.set_state(
+                "監聽中",
+                bg="#143322" if dark else "#E3F7EB",
+                border="#1E4D33" if dark else "#BCE8CE",
+                fg="#4ADE80" if dark else "#15803D",
+                parent_bg=win_bg,
+            )
+
+    def sync_layout(self) -> None:
+        """Synchronously measure interior card and widgets before sizing the window."""
+        self.update_idletasks()
+        self._card.sync_height()
+        self.update_idletasks()
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
+        self._refresh_paused_state()
+
+    def set_target_dir(self, target_dir: str) -> None:
+        self._target_dir = target_dir.strip()
+        self._refresh_target_text()
+        self._refresh_target_color()
+
+    def _refresh_target_color(self) -> None:
+        dark = self._palette.is_dark
+        if self._target_dir:
+            fg = "#F5F5F7" if dark else "#1D1D1F"
+        else:
+            fg = "#8E8E93" if dark else "#6E6E73"
+        self._target_value_lbl.configure(foreground=fg)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        dark = palette.is_dark
+        if dark:
+            win_bg = "#1C1C1E"
+            card_bg = "#262629"
+            card_border = "#38383C"
+            divider = "#343438"
+            fg = "#F5F5F7"
+            muted = "#A1A1A6"
+            accent = "#0A84FF"
+            accent_hover = "#2997FF"
+            accent_press = "#0071E3"
+            sec_bg = "#2C2C2F"
+            sec_hover = "#38383C"
+            sec_press = "#444448"
+            sec_border = "#3E3E42"
+            ghost_fg = "#A1A1A6"
+            ghost_hover_bg = "#2C2C2F"
+            ghost_press_bg = "#38383C"
+            danger_fg = "#FF6961"
+            danger_hover_bg = "#3A2022"
+            danger_press_bg = "#4A2629"
+            danger_hover_fg = "#FF857D"
+        else:
+            win_bg = "#F5F5F7"
+            card_bg = "#FFFFFF"
+            card_border = "#DFDFE4"
+            divider = "#EBEBF0"
+            fg = "#1D1D1F"
+            muted = "#6E6E73"
+            accent = "#007AFF"
+            accent_hover = "#006BE0"
+            accent_press = "#005CC4"
+            sec_bg = "#FFFFFF"
+            sec_hover = "#EFEFF4"
+            sec_press = "#E5E5EA"
+            sec_border = "#D8D8DF"
+            ghost_fg = "#6E6E73"
+            ghost_hover_bg = "#E8E8ED"
+            ghost_press_bg = "#DCDCE2"
+            danger_fg = "#DC2626"
+            danger_hover_bg = "#FEE2E2"
+            danger_press_bg = "#FECACA"
+            danger_hover_fg = "#B91C1C"
+
+        self.configure(background=win_bg)
+        for container in (self._outer, self._header, self._title_col, self._grid, self._footer):
+            container.configure(background=win_bg)
+
+        self._icon_badge.set_colors(win_bg, accent, accent_hover)
+        self._title_lbl.configure(background=win_bg, foreground=fg)
+        self._subtitle_lbl.configure(background=win_bg, foreground=muted)
+
+        self._card.set_colors(win_bg, card_bg, card_border)
+        self._card_status_lbl.configure(background=card_bg, foreground=muted)
+        self._card_divider.configure(background=divider)
+        self._target_caption_lbl.configure(background=card_bg, foreground=muted)
+        self._target_value_lbl.configure(background=card_bg)
+        self._refresh_target_color()
+
+        self._scan_btn.set_colors(
+            parent_bg=win_bg,
+            bg=accent,
+            hover_bg=accent_hover,
+            press_bg=accent_press,
+            border="",
+            fg="#FFFFFF",
+        )
+        for btn in (self._open_target_btn, self._pause_btn, self._settings_btn, self._update_btn):
+            btn.set_colors(
+                parent_bg=win_bg,
+                bg=sec_bg,
+                hover_bg=sec_hover,
+                press_bg=sec_press,
+                border=sec_border,
+                fg=fg,
+            )
+
+        self._footer_sep.configure(background=divider)
+        self._log_btn.set_colors(
+            parent_bg=win_bg,
+            bg=win_bg,
+            hover_bg=ghost_hover_bg,
+            press_bg=ghost_press_bg,
+            border="",
+            fg=ghost_fg,
+            hover_fg=fg,
+        )
+        self._quit_btn.set_colors(
+            parent_bg=win_bg,
+            bg=win_bg,
+            hover_bg=danger_hover_bg,
+            press_bg=danger_press_bg,
+            border="",
+            fg=danger_fg,
+            hover_fg=danger_hover_fg,
+        )
+        self._refresh_paused_state()

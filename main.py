@@ -16,7 +16,7 @@ from detector import DriveInfo, DriveWatcher
 from icon_gen import ensure_icon_file
 from theme import apply_windows_titlebar_theme, is_system_dark_mode
 from tray import TrayIcon
-from ui import ImportDialog, SettingsDialog, UpdateDialog, configure_ttk_styles
+from ui import ImportDialog, MacControlPanel, SettingsDialog, UpdateDialog, configure_ttk_styles
 from updater import ReleaseInfo, check_for_update
 
 if sys.platform == "win32":
@@ -116,8 +116,7 @@ class SDOrganizerApp:
         self._is_dark = is_system_dark_mode()
         self._palette = configure_ttk_styles(self.root, self._is_dark)
         self.root.configure(background=self._palette.bg)
-        self._control_status_var: tk.StringVar | None = None
-        self._control_pause_btn: ttk.Button | None = None
+        self._control_panel: MacControlPanel | None = None
 
         if sys.platform == "win32":
             self.root.withdraw()
@@ -156,41 +155,27 @@ class SDOrganizerApp:
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
 
-        frame = ttk.Frame(self.root, padding=16)
-        frame.pack(fill="both", expand=True)
+        panel = MacControlPanel(
+            self.root,
+            version=APP_VERSION,
+            target_dir=self.config.default_target_dir,
+            paused=False,
+            palette=self._palette,
+            on_manual_scan=self._handle_manual_scan,
+            on_open_last_target=self._handle_open_last_target,
+            on_toggle_pause=self._handle_toggle_pause,
+            on_open_settings=self._open_settings_dialog,
+            on_check_update=lambda: self._start_update_check(manual=True),
+            on_open_log=self._handle_open_log,
+            on_quit=self.quit,
+        )
+        panel.pack(fill="both", expand=True)
+        self._control_panel = panel
+        self.root.configure(background=panel.cget("background"))
 
-        ttk.Label(frame, text="SD 卡自動分類小工具", style="Title.TLabel").pack(anchor="w")
-        self._control_status_var = tk.StringVar(value="狀態：監聽中（等待插入 SD 卡）")
-        ttk.Label(frame, textvariable=self._control_status_var, style="Muted.TLabel").pack(
-            anchor="w", pady=(2, 12)
-        )
-
-        btn_grid = ttk.Frame(frame)
-        btn_grid.pack(fill="x")
-        ttk.Button(btn_grid, text="手動掃描資料夾...", command=self._handle_manual_scan).pack(
-            fill="x", pady=(0, 6)
-        )
-        ttk.Button(btn_grid, text="開啟上次目標資料夾", command=self._handle_open_last_target).pack(
-            fill="x", pady=(0, 6)
-        )
-        self._control_pause_btn = ttk.Button(
-            btn_grid, text="暫停自動偵測", command=self._handle_toggle_pause
-        )
-        self._control_pause_btn.pack(fill="x", pady=(0, 6))
-        ttk.Button(btn_grid, text="設定...", command=self._open_settings_dialog).pack(
-            fill="x", pady=(0, 6)
-        )
-        ttk.Button(btn_grid, text="檢查更新...", command=lambda: self._start_update_check(manual=True)).pack(
-            fill="x", pady=(0, 6)
-        )
-        ttk.Button(btn_grid, text="開啟紀錄檔", command=self._handle_open_log).pack(
-            fill="x", pady=(0, 10)
-        )
-        ttk.Button(btn_grid, text="結束程式", command=self.quit).pack(fill="x")
-
-        self.root.update_idletasks()
-        w = max(300, frame.winfo_reqwidth() + 24)
-        h = frame.winfo_reqheight() + 16
+        panel.sync_layout()
+        w = max(430, panel.winfo_reqwidth())
+        h = panel.winfo_reqheight()
         sx = self.root.winfo_screenwidth()
         sy = self.root.winfo_screenheight()
         self.root.geometry(f"{w}x{h}+{max(0, (sx - w) // 2)}+{max(0, (sy - h) // 3)}")
@@ -225,6 +210,8 @@ class SDOrganizerApp:
 
         def _on_config_updated(new_cfg: AppConfig) -> None:
             self.config = new_cfg
+            if self._control_panel is not None and self._control_panel.winfo_exists():
+                self._control_panel.set_target_dir(new_cfg.default_target_dir)
 
         dlg = ImportDialog(
             master=self.root,
@@ -247,6 +234,8 @@ class SDOrganizerApp:
 
         def _on_saved(new_cfg: AppConfig) -> None:
             self.config = new_cfg
+            if self._control_panel is not None and self._control_panel.winfo_exists():
+                self._control_panel.set_target_dir(new_cfg.default_target_dir)
             self.logger.info(
                 "Configuration updated: default_target=%r, require_dcim=%s",
                 new_cfg.default_target_dir,
@@ -301,12 +290,8 @@ class SDOrganizerApp:
         new_state = not self.watcher.is_paused()
         self.watcher.set_paused(new_state)
         self.tray.set_tooltip(self._tooltip_text())
-        if self._control_status_var is not None:
-            self._control_status_var.set(
-                "狀態：已暫停" if new_state else "狀態：監聽中（等待插入 SD 卡）"
-            )
-        if self._control_pause_btn is not None:
-            self._control_pause_btn.configure(text="恢復自動偵測" if new_state else "暫停自動偵測")
+        if self._control_panel is not None and self._control_panel.winfo_exists():
+            self._control_panel.set_paused(new_state)
         if new_state:
             self.tray.notify("SD 卡自動分類小工具", "已暫停自動偵測 SD 卡。")
         else:
@@ -413,7 +398,11 @@ class SDOrganizerApp:
             if current_dark != self._is_dark:
                 self._is_dark = current_dark
                 self._palette = configure_ttk_styles(self.root, current_dark)
-                self.root.configure(background=self._palette.bg)
+                if self._control_panel is not None and self._control_panel.winfo_exists():
+                    self._control_panel.apply_theme(self._palette)
+                    self.root.configure(background=self._control_panel.cget("background"))
+                else:
+                    self.root.configure(background=self._palette.bg)
                 if sys.platform == "win32":
                     apply_windows_titlebar_theme(self.root, current_dark)
                 for dlg in list(self._open_import_dialogs.values()):

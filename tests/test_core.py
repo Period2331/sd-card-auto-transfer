@@ -546,6 +546,55 @@ class TestThemeAndPackaging(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_mac_control_panel_states_and_theme_switching(self) -> None:
+        import tkinter as tk
+
+        import ui
+        from theme import DARK_PALETTE, LIGHT_PALETTE
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        root.withdraw()
+        try:
+            noop = lambda: None
+            panel = ui.MacControlPanel(
+                root,
+                version="v1.2.0",
+                target_dir="",
+                paused=False,
+                palette=DARK_PALETTE,
+                on_manual_scan=noop,
+                on_open_last_target=noop,
+                on_toggle_pause=noop,
+                on_open_settings=noop,
+                on_check_update=noop,
+                on_open_log=noop,
+                on_quit=noop,
+            )
+            panel.pack()
+            panel.update_idletasks()
+            self.assertEqual(panel.cget("background"), "#1C1C1E")
+
+            panel.set_paused(True)
+            panel.set_target_dir("/Users/demo/Pictures/Photos")
+            panel.update_idletasks()
+            self.assertIn("已暫停", panel._status_pill._text)
+            self.assertIn("/Users/demo/Pictures/Photos", panel._target_value_lbl.cget("text"))
+
+            panel.set_paused(False)
+            panel.apply_theme(LIGHT_PALETTE)
+            panel.update_idletasks()
+            self.assertEqual(panel.cget("background"), "#F5F5F7")
+            self.assertIn("監聽中", panel._status_pill._text)
+
+            panel.apply_theme(DARK_PALETTE)
+            panel.update_idletasks()
+            self.assertEqual(panel.cget("background"), "#1C1C1E")
+        finally:
+            root.destroy()
+
 
 class TestUpdater(unittest.TestCase):
     def test_version_parsing_and_comparison(self) -> None:
