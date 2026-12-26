@@ -414,14 +414,19 @@ def build_windows_updater_script(
         )
 
     # Always create/update Windows Start Menu shortcut; optionally Desktop shortcut too.
-    # Pure ASCII PowerShell using Unicode codepoints for "SD 卡自動分類小工具.lnk".
+    # Pure ASCII PowerShell creates via ASCII temp .lnk then moves via Unicode .NET API
+    # so "SD 卡自動分類小工具.lnk" succeeds on all Windows locales.
     desktop_ps = (
         "$desk=[Environment]::GetFolderPath('Desktop'); "
-        "$sc2=$ws.CreateShortcut((Join-Path $desk $name)); "
+        "$dt=Join-Path $desk '_sdorg_tmp_desk.lnk'; "
+        "$df=Join-Path $desk $name; "
+        "$sc2=$ws.CreateShortcut($dt); "
         "$sc2.TargetPath=$env:SDORG_TARGET; "
         "$sc2.WorkingDirectory=$env:SDORG_WORKDIR; "
         "$sc2.IconLocation=$env:SDORG_TARGET+',0'; "
         "$sc2.Save(); "
+        "if (Test-Path -LiteralPath $df) { Remove-Item -LiteralPath $df -Force }; "
+        "[System.IO.File]::Move($dt, $df); "
         if create_shortcut
         else ""
     )
@@ -432,11 +437,15 @@ def build_windows_updater_script(
         '"$name=[string]::Concat(\'SD \',[char]0x5361,[char]0x81EA,[char]0x52D5,[char]0x5206,[char]0x985E,[char]0x5C0F,[char]0x5DE5,[char]0x5177,\'.lnk\'); '
         "$ws=New-Object -ComObject WScript.Shell; "
         "$prog=[Environment]::GetFolderPath('Programs'); "
-        "$sc=$ws.CreateShortcut((Join-Path $prog $name)); "
+        "$pt=Join-Path $prog '_sdorg_tmp_prog.lnk'; "
+        "$pf=Join-Path $prog $name; "
+        "$sc=$ws.CreateShortcut($pt); "
         "$sc.TargetPath=$env:SDORG_TARGET; "
         "$sc.WorkingDirectory=$env:SDORG_WORKDIR; "
         "$sc.IconLocation=$env:SDORG_TARGET+',0'; "
         "$sc.Save(); "
+        "if (Test-Path -LiteralPath $pf) { Remove-Item -LiteralPath $pf -Force }; "
+        "[System.IO.File]::Move($pt, $pf); "
         f'{desktop_ps}" >nul 2>&1\r\n'
     )
 

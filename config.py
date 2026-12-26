@@ -344,8 +344,11 @@ def _create_windows_lnk(
     icon_loc: str,
 ) -> Path:
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
+    # Create via pure-ASCII temp filename first because WScript.Shell.CreateShortcut
+    # uses the ANSI codepage and rejects non-ASCII shortcut names on en-US Windows.
+    tmp_lnk = lnk_path.with_name(f"_sdorg_tmp_{os.getpid()}.lnk")
     env = os.environ.copy()
-    env["SDORG_LNK"] = str(lnk_path)
+    env["SDORG_LNK"] = str(tmp_lnk)
     env["SDORG_TARGET"] = str(target_path)
     env["SDORG_ARGS"] = args
     env["SDORG_WORKDIR"] = str(work_dir)
@@ -361,18 +364,26 @@ def _create_windows_lnk(
         "$sc.Save()"
     )
     creation_flags = 0x08000000  # CREATE_NO_WINDOW
-    proc = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15.0,
-        creationflags=creation_flags,
-        check=False,
-    )
-    if proc.returncode != 0 or not lnk_path.exists():
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise OSError(f"無法建立捷徑：{detail or 'PowerShell 執行失敗'}")
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            creationflags=creation_flags,
+            check=False,
+        )
+        if proc.returncode != 0 or not tmp_lnk.exists():
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise OSError(f"無法建立捷徑：{detail or 'PowerShell 執行失敗'}")
+        os.replace(tmp_lnk, lnk_path)
+    finally:
+        if tmp_lnk.exists():
+            try:
+                tmp_lnk.unlink(missing_ok=True)
+            except OSError:
+                pass
     return lnk_path
 
 

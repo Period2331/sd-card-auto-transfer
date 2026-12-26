@@ -886,12 +886,13 @@ class TestUpdater(unittest.TestCase):
                 self.assertNotIn(k, cleaned)
             self.assertEqual(cleaned.get("SAFE_KEEP"), "yes")
 
+        demo_install = Path("/tmp/SDCardOrganizer")
         self.assertEqual(
             resolve_windows_final_exe(
-                Path(r"C:\Users\demo\Downloads\SDCardOrganizer-v1.4.0-windows-x64.exe"),
-                install_dir=Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer"),
+                Path("/tmp/Downloads/SDCardOrganizer-v1.4.0-windows-x64.exe"),
+                install_dir=demo_install,
             ),
-            Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer\SDCardOrganizer.exe"),
+            demo_install / "SDCardOrganizer.exe",
         )
 
         win_script = build_windows_updater_script(
